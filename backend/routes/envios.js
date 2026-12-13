@@ -1,6 +1,7 @@
 const { randomBytes } = require('node:crypto');
 const Envio = require('../models/Envio');
 const { manejar } = require('./auth');
+const logger = require('../logger');
 
 function error(status, mensaje) {
     throw Object.assign(Error(mensaje), { status });
@@ -56,6 +57,7 @@ function instalarEnvios(app, { envios, reservar, liberar, publicar, despachar, n
             throw err;
         }
         envios[id] = envio;
+        logger.info(`[Envíos] Creado ${id} por el cliente ${envio.clienteId}`);
         publicar('envio:creado', envio);
         const aviso = notificar({ para: 'rol:admin', tipo: 'envio', titulo: 'Nuevo envío solicitado',
             mensaje: usuario.nombre + ' solicitó el envío ' + id, data: { envioId: id } });
@@ -98,10 +100,12 @@ function instalarEnvios(app, { envios, reservar, liberar, publicar, despachar, n
         }
         if (eliminar) {
             delete envios[envio.id];
+            logger.info(`[Envíos] Eliminado ${envio.id} por el cliente ${envio.clienteId}`);
             publicar('envio:eliminado', envio);
             return res.status(204).end();
         }
         Object.assign(envio, cambios);
+        logger.info(`[Envíos] Editado ${envio.id} (${Object.keys(cambios).join(', ')})`);
         publicar('envio:actualizado', envio);
         res.json(envio);
     });

@@ -3,6 +3,7 @@ const cookie = require('cookie');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const Usuario = require('../models/Usuario');
+const logger = require('../logger');
 
 const manejar = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const normalizar = s => typeof s === 'string' ? s.trim().toLowerCase() : '';
@@ -35,6 +36,7 @@ function instalarAuth(app, io, registrarCliente) {
         const cuenta = await Usuario.registrar({ _id: 'C' + crypto.randomUUID(), nombre, rol: 'cliente' }, correo, req.body.contrasena);
         const usuario = await cuenta.publico();
         registrarCliente(usuario);
+        logger.info(`[Auth] Cuenta registrada: ${cuenta.id}`);
         res.status(201).json({ usuario });
     }));
 
@@ -44,12 +46,15 @@ function instalarAuth(app, io, registrarCliente) {
         const cuenta = await Usuario.findOne({ username }).select('+contrasena');
         if (!cuenta?.contrasena || (cuenta.demo && !demo) || typeof password !== 'string' ||
             !await bcrypt.compare(password, cuenta.contrasena)) {
+            // En los logs de sesión solo va el id de la cuenta: ni correos, contraseñas ni tokens.
+            logger.warn(`[Auth] Inicio de sesión fallido (${cuenta ? 'cuenta ' + cuenta.id : 'cuenta inexistente'}) desde ${req.ip}`);
             return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
         }
         const token = jwt.sign({ version: cuenta.version }, secret, {
             subject: cuenta.id, audience: 'despacho', expiresIn: '8h'
         });
         res.cookie('acceso', token, { ...opciones, maxAge: 8 * 3600000 });
+        logger.info(`[Auth] Inicio de sesión: ${cuenta.id}`);
         res.json({ usuario: await cuenta.publico(), token });
     }));
 
@@ -60,6 +65,9 @@ function instalarAuth(app, io, registrarCliente) {
             recovery: hash(code), vence: new Date(Date.now() + 900000)
         });
         if (cuenta) console.log('[Recuperación local]', cuenta.username, code);
+        // El código solo se muestra en consola; no debe quedar en los archivos de log.
+        if (cuenta) logger.info(`[Auth] Recuperación solicitada: ${cuenta.id}`);
+        else logger.warn(`[Auth] Recuperación solicitada para una cuenta inexistente desde ${req.ip}`);
         res.json({ message: 'Si existe la cuenta, el administrador recibirá un código válido por 15 minutos.' });
     }));
 
@@ -72,7 +80,11 @@ function instalarAuth(app, io, registrarCliente) {
         const cuenta = await Usuario.findOneAndUpdate({ recovery: hash(token), vence: { $gt: new Date() } }, {
             contrasena: await bcrypt.hash(contrasena, 10), $unset: { recovery: 1, vence: 1 }, $inc: { version: 1 }
         });
-        if (!cuenta) return res.status(400).json({ error: 'Código inválido o caducado.' });
+        if (!cuenta) {
+            logger.warn(`[Auth] Restablecimiento con código inválido o caducado desde ${req.ip}`);
+            return res.status(400).json({ error: 'Código inválido o caducado.' });
+        }
+        logger.info(`[Auth] Contraseña restablecida: ${cuenta.id}`);
         io.in('usuario:' + cuenta.id).disconnectSockets(true);
         res.json({ ok: true });
     }));
@@ -90,6 +102,7 @@ function instalarAuth(app, io, registrarCliente) {
     app.post(['/api/logout', '/api/auth/logout'], manejar(async (req, res) => {
         await Usuario.updateOne({ _id: req.usuario.id, version: req.version }, { $inc: { version: 1 } });
         res.clearCookie('acceso', opciones);
+        logger.info(`[Auth] Sesión cerrada: ${req.usuario.id}`);
         io.in('usuario:' + req.usuario.id).disconnectSockets(true);
         res.json({ ok: true });
     }));

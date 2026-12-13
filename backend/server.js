@@ -139,7 +139,7 @@ async function notificar({ para, tipo, nivel, titulo, mensaje, data }) {
     try {
         await Notificacion.create(n);
     } catch (err) {
-        console.error('No se pudo guardar el aviso', err.message);
+        logger.error(`No se pudo guardar el aviso: ${err.message}`);
         return;
     }
     notificaciones.push(n);
@@ -161,7 +161,7 @@ udpServer.on('message', async (msg, rinfo) => {
     try {
         payload = JSON.parse(msg.toString());
     } catch (err) {
-        console.warn(`[UDP] Paquete inválido de ${rinfo.address}:${rinfo.port} - no es JSON`);
+        logger.warn(`[UDP] Paquete inválido de ${rinfo.address}:${rinfo.port} - no es JSON`);
         return;
     }
 
@@ -173,7 +173,7 @@ udpServer.on('message', async (msg, rinfo) => {
     }
     const { vehicleId, lat, lng, speed, timestamp, status, envioId } = payload || {};
     if (!vehicleId || typeof lat !== 'number' || typeof lng !== 'number') {
-        console.warn('[UDP] Payload de telemetría incompleto, se descarta:', payload);
+        logger.warn(`[UDP] Payload de telemetría incompleto, se descarta: ${JSON.stringify(payload).slice(0, 200)}`);
         return;
     }
 
@@ -239,7 +239,7 @@ udpServer.on('message', async (msg, rinfo) => {
                         envioId
                     });
 
-                    console.log(
+                    logger.info(
                         `[ENTREGA] Vehículo ${vehicleId} liberado automáticamente`
                     );
                 }
@@ -248,7 +248,7 @@ udpServer.on('message', async (msg, rinfo) => {
             if (vehicleAssignments[vehicleId] === envioId) {
                 actualizarEstadoVehiculo(vehicleId);
             }
-            console.log(`[Estado Pedido] ${envioId} actualizado a: ${status}`);
+            logger.info(`[Estado Pedido] ${envioId} actualizado a: ${status}`);
         }
     }
 
@@ -271,7 +271,7 @@ udpServer.on('message', async (msg, rinfo) => {
 });
 
 udpServer.on('error', (err) => {
-    console.error('[UDP] Error en el gateway:', err);
+    logger.error(`[UDP] Error en el gateway: ${err.stack}`);
 });
 
 function publicar(evento, envio, datos = envio) {
@@ -283,7 +283,7 @@ function publicar(evento, envio, datos = envio) {
 
 function actualizarEnvio(envio) {
     Envio.updateOne({ id: envio.id }, { $set: { estado: envio.estado, vehicleId: envio.vehicleId } })
-        .catch(err => console.error('No se guardó el estado', err.message));
+        .catch(err => logger.error(`No se guardó el estado: ${err.message}`));
     publicar('envio:actualizado', envio);
 }
 
@@ -365,7 +365,7 @@ async function iniciarRutaDinamica(envioId, vehicleId) {
         Object.assign(envio, { legs, waypoints, estado: 'hacia_pedido' });
         activeDynamicRoutes[vId] = { vehicleId: vId, envioId, waypoints, legs, status: envio.estado };
     } catch (err) {
-        console.warn('[Ruta]', err.message);
+        logger.warn(`[Ruta] ${err.message}`);
         envio.estado = 'sin_ruta';
         envio.vehicleId = null;
         liberar(vId, envioId);
@@ -373,8 +373,8 @@ async function iniciarRutaDinamica(envioId, vehicleId) {
         return;
     }
     udpServer.send(messageBuffer, SIMULATOR_UDP_PORT, SIMULATOR_HOST, (err) => {
-        if (err) console.error(`[UDP out -> Simulador] Error al enviar comando de ruta para ${vId}:`, err);
-        else console.log(`[UDP out -> Simulador] Comando de ruta dinámica enviado para ${vId} (Envío ${envioId})`);
+        if (err) logger.error(`[UDP out -> Simulador] Error al enviar comando de ruta para ${vId}: ${err.message}`);
+        else logger.info(`[UDP out -> Simulador] Comando de ruta dinámica enviado para ${vId} (Envío ${envioId})`);
     });
 
     publicar('ruta:dinamica', envio, activeDynamicRoutes[vId]);
@@ -423,7 +423,7 @@ io.on('connection', (socket) => {
     socket.join('usuario:' + usuario.id);
     const esRol = rol => usuario.rol === rol;
     const denegar = (msg) => socket.emit('operacion:rechazada', { message: msg || 'No tienes permisos para realizar esta acción.' });
-    console.log(`[Socket.io] Cliente conectado: ${socket.id} (${usuario.username}, ${usuario.rol})`);
+    logger.info(`[Socket.io] Cliente conectado: ${socket.id} (${usuario.id}, ${usuario.rol})`);
 
     socket.join(`rol:${usuario.rol}`);
     if (usuario.clienteId) socket.join(`cliente:${usuario.clienteId}`);
@@ -472,7 +472,7 @@ io.on('connection', (socket) => {
                 try {
                     await handler(datos || {}, ack);
                 } catch (err) {
-                    console.error(evento, err.message);
+                    logger.error(`[Socket.io] ${evento}: ${err.code === 11000 || err.name === 'ValidationError' ? err.name : err.message}`);
                     const error = err.code === 11000 ? 'Registro duplicado.' : 'No se pudo guardar el cambio.';
                     if (typeof ack === 'function') ack({ ok: false, error });
                     else denegar(error);
@@ -512,7 +512,7 @@ io.on('connection', (socket) => {
         udpServer.send(comando, SIMULATOR_UDP_PORT, SIMULATOR_HOST);
         actualizarEstadoVehiculo(vehicleId);
         io.emit('vehiculo:liberado', { vehicleId, envioId });
-        console.log(`Vehículo ${vehicleId} liberado por administrador`);
+        logger.info(`Vehículo ${vehicleId} liberado por administrador`);
     });
 
     // ---------------- Bloqueo / Reserva de Vehículo (Exclusión Mutua) ----------------
@@ -553,7 +553,7 @@ io.on('connection', (socket) => {
 
         lockTimeouts[vehicleId] = setTimeout(() => {
             if (lockedVehicles[vehicleId] && lockedVehicles[vehicleId].socketId === socket.id) {
-                console.log(`[Temporizador 15s] Vehículo ${vehicleId} deseleccionado por no confirmar pedido a tiempo.`);
+                logger.info(`[Temporizador 15s] Vehículo ${vehicleId} deseleccionado por no confirmar pedido a tiempo.`);
                 delete lockedVehicles[vehicleId];
                 delete lockTimeouts[vehicleId];
                 io.emit('vehiculo:desbloqueado', { vehicleId });
@@ -564,7 +564,7 @@ io.on('connection', (socket) => {
 
         io.emit('vehiculo:bloqueado', lockedVehicles[vehicleId]);
         actualizarEstadoVehiculo(vehicleId);
-        console.log(`[Socket.io] Vehículo ${vehicleId} bloqueado por cliente ${usuario.clienteId} (${socket.id}) - expira en 15s`);
+        logger.info(`[Socket.io] Vehículo ${vehicleId} bloqueado por cliente ${usuario.clienteId} (${socket.id}) - expira en 15s`);
     });
 
     socket.on('vehiculo:desbloquear', (data) => {
@@ -577,7 +577,7 @@ io.on('connection', (socket) => {
             delete lockedVehicles[vehicleId];
             io.emit('vehiculo:desbloqueado', { vehicleId });
             actualizarEstadoVehiculo(vehicleId);
-            console.log(`[Socket.io] Vehículo ${vehicleId} desbloqueado/desmarcado por ${socket.id}`);
+            logger.info(`[Socket.io] Vehículo ${vehicleId} desbloqueado/desmarcado por ${socket.id}`);
         }
     });
 
@@ -782,7 +782,7 @@ io.on('connection', (socket) => {
             vehicleId
         });
 
-        console.log(
+        logger.info(
             `[ADMIN] Vehículo ${vehicleId} liberado después de entregar ${envioId}`
         );
 
@@ -837,7 +837,7 @@ io.on('connection', (socket) => {
             return;
         }
         if (esRol('cliente') && envio.clienteId !== usuario.clienteId) return denegar();
-        console.log(`[Socket.io] Pedido ${envioId} seleccionado por ${socket.id}`);
+        logger.info(`[Socket.io] Pedido ${envioId} seleccionado por ${socket.id}`);
         if (!['pendiente', 'sin_ruta'].includes(envio.estado)) return;
         const elegido = envio.preferredVehicleId;
         if (elegido && (!tieneChofer(elegido) || vehiculoEstaOcupado(elegido))) {
@@ -960,14 +960,14 @@ io.on('connection', (socket) => {
     }, true);
 
     socket.on('disconnect', () => {
-        console.log(`[Socket.io] Cliente desconectado: ${socket.id}`);
+        logger.info(`[Socket.io] Cliente desconectado: ${socket.id}`);
         for (const [vehicleId, lock] of Object.entries(lockedVehicles)) {
             if (lock.socketId === socket.id) {
                 if (lockTimeouts[vehicleId]) { clearTimeout(lockTimeouts[vehicleId]); delete lockTimeouts[vehicleId]; }
                 delete lockedVehicles[vehicleId];
                 io.emit('vehiculo:desbloqueado', { vehicleId });
                 actualizarEstadoVehiculo(vehicleId);
-                console.log(`[Socket.io] Vehículo ${vehicleId} liberado por desconexión`);
+                logger.info(`[Socket.io] Vehículo ${vehicleId} liberado por desconexión`);
             }
         }
     });
@@ -978,10 +978,10 @@ async function iniciar() {
     await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 });
     await cargarDatos();
     udpServer.bind(UDP_PORT);
-    server.listen(PORT, () => console.log('Centro de Despacho Logístico disponible en http://localhost:' + server.address().port));
+    server.listen(PORT, () => logger.info('Centro de Despacho Logístico disponible en http://localhost:' + server.address().port));
 }
 
 iniciar().catch(err => {
-    console.error('No se pudo iniciar. Verifica MongoDB y backend/.env.', err.name, err.code || '');
+    logger.error(`No se pudo iniciar. Verifica MongoDB y backend/.env. ${err.name} ${err.code || ''}`);
     process.exit(1);
 });
