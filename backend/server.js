@@ -38,9 +38,9 @@ instalarAuth(app, io, cuenta => {
     io.to('rol:admin').emit('cliente:creado', clientes[cuenta.id]);
 });
 app.get(['/', '/index.html'], (req, res) => res.redirect('/dashboard'));
-app.get('/dashboard', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('/dashboard', (req, res) => res.sendFile(path.join(__dirname, '../frontend', 'index.html')));
 app.get('/config-demo', (req, res) => res.json({ demo: process.env.DEMO === 'true' }));
-app.use(express.static(path.join(__dirname, 'public'), { index: false }));
+app.use(express.static(path.join(__dirname, '../frontend'), { index: false }));
 
 // Estado en memoria de los vehículos y módulos
 // ---------------------------------------------------------------------

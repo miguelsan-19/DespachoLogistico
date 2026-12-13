@@ -10,7 +10,7 @@ simulator (UDP) --> backend: gateway UDP --> Socket.io --> frontend (dashboard +
 
 - **simulator/fleet-simulator.js** simula el recorrido de los vehículos y envía su ubicación, velocidad y estado por UDP cada dos segundos.
 - **backend/server.js** recibe la telemetría mediante un gateway UDP y la distribuye con Socket.io a los navegadores conectados. También gestiona los envíos y las incidencias.
-- **backend/public/** contiene el panel web con el mapa en vivo de Leaflet y las métricas de la flota.
+- **frontend/** contiene el panel web con el mapa en vivo de Leaflet y las métricas de la flota.
 
 ## Cómo correrlo
 
