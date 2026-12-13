@@ -1,4 +1,4 @@
-// AMO - Centro de Despacho Logístico - Fase 1 (Primer Parcial)
+// Centro de Despacho Logístico - Fase 1 (Primer Parcial)
 // Combina: WebSockets (Socket.io) para el dashboard en vivo + socket UDP
 // crudo para recibir la telemetría del simulador de flota y enviar comandos de ruta dinámica.
 //
@@ -72,7 +72,7 @@ async function cargarDatos() {
     }
     if (process.env.DEMO === 'true' && !await Usuario.exists({ demo: true })) {
         const demos = [
-            ['A1', 'admin', 'Administrador NAM', 'admin'],
+            ['A1', 'admin', 'Administrador', 'admin'],
             ['C1', 'juan', 'Juan Pérez', 'cliente'],
             ['CH1', 'carlos', 'Carlos Mendoza', 'chofer', 'V001'],
             ['CH2', 'maria', 'María López', 'chofer', 'V002'],
@@ -966,7 +966,7 @@ async function iniciar() {
     await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 });
     await cargarDatos();
     udpServer.bind(UDP_PORT);
-    server.listen(PORT, () => console.log('NAM disponible en http://localhost:' + server.address().port));
+    server.listen(PORT, () => console.log('Centro de Despacho Logístico disponible en http://localhost:' + server.address().port));
 }
 
 iniciar().catch(err => {

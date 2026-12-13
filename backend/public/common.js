@@ -189,7 +189,7 @@ const TITULOS = {
 function irAVista(view) {
     document.querySelectorAll('.amo-section').forEach(s => s.classList.toggle('active', s.dataset.view === view));
     document.querySelectorAll('.amo-nav-link').forEach(a => a.classList.toggle('active', a.dataset.view === view));
-    document.getElementById('topTitle').textContent = TITULOS[view] || 'AMO';
+    document.getElementById('topTitle').textContent = TITULOS[view] || 'Despacho Logístico';
     document.getElementById('topSub').textContent = { admin: 'Panel de administración', cliente: 'Portal del cliente', chofer: 'Portal del chofer' }[AMO.state.usuario.rol] || '';
     AMO._vistaHandlers.forEach(fn => fn(view));
 }
