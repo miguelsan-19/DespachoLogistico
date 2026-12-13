@@ -10,7 +10,7 @@
     // =================================================================
     // PORTAL CLIENTE
     // =================================================================
-    let clientMap = null, originMarker = null, destMarker = null, originZoneCircle = null;
+    let clientMap = null, direcciones, restaurado = false;
     let clientVehicleMarkers = {}, clientRouteLayers = {};
     let originCoords = null, destCoords = null, selectedClientVehicleId = null, activeSelectedEnvioId = null;
     let vehicleSelectionTimer = null, vehicleSelectionSecondsLeft = 0;
@@ -36,33 +36,16 @@
         if (clientMap || !document.getElementById('clientMap')) return;
         clientMap = L.map('clientMap').setView([-0.2295, -78.5243], 13);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(clientMap);
-        clientMap.on('click', (e) => manejarClickMapa(e.latlng.lat, e.latlng.lng));
-    }
-
-    function manejarClickMapa(lat, lng) {
-        const target = document.querySelector('input[name="mapTarget"]:checked')?.value || 'destino';
-        const label = document.getElementById('clientCoordsLabel');
-        if (target === 'destino') {
-            destCoords = { lat, lng };
-            if (!destMarker) destMarker = L.marker([lat, lng], { icon: pedidoPinIcon, draggable: true }).addTo(clientMap).on('dragend', (ev) => { const p = ev.target.getLatLng(); destCoords = { lat: p.lat, lng: p.lng }; actualizarVehiculosCercanos(); });
-            else destMarker.setLatLng([lat, lng]);
-            document.getElementById('envioDestino').value = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-            if (label) label.textContent = `Recogida: ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-        } else {
-            originCoords = { lat, lng };
-            if (!originMarker) originMarker = L.marker([lat, lng], { icon: originPinIcon, draggable: true }).addTo(clientMap).on('dragend', (ev) => { const p = ev.target.getLatLng(); originCoords = { lat: p.lat, lng: p.lng }; if (originZoneCircle) originZoneCircle.setLatLng(p); actualizarVehiculosCercanos(); });
-            else originMarker.setLatLng([lat, lng]);
-            if (!originZoneCircle) originZoneCircle = L.circle([lat, lng], { radius: 12000, color: '#16a34a', fillOpacity: .06, weight: 1, dashArray: '5,5' }).addTo(clientMap);
-            else originZoneCircle.setLatLng([lat, lng]);
-            document.getElementById('envioOrigen').value = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-            if (label) label.textContent = `Entrega: ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-        }
-        actualizarVehiculosCercanos();
+        direcciones = AMO.direcciones(clientMap, [pedidoPinIcon, originPinIcon], (recogida, entrega) => {
+            destCoords = recogida;
+            originCoords = entrega;
+            actualizarVehiculosCercanos();
+        });
     }
 
     function actualizarVehiculosCercanos() {
         if (!clientMap) return;
-        const ref = originCoords || destCoords || { lat: -0.2295, lng: -78.5243 };
+        const ref = destCoords || originCoords || { lat: -0.2295, lng: -78.5243 };
         const lista = Object.values(AMO.state.vehicles).map(v => ({ ...v, distancia: distanciaKm(ref.lat, ref.lng, v.lat, v.lng) })).sort((a, b) => a.distancia - b.distancia);
 
         lista.forEach(v => {
@@ -70,7 +53,7 @@
                 clientVehicleMarkers[v.vehicleId] = L.marker([v.lat, v.lng], { icon: AMO.iconoVehiculo(v.vehicleId) }).addTo(clientMap)
                     .on('click', () => { if (choferDe(v.vehicleId)) alternarSeleccion(v.vehicleId); });
             } else {
-                clientVehicleMarkers[v.vehicleId].setLatLng([v.lat, v.lng]);
+                AMO.moverMarcador(clientVehicleMarkers[v.vehicleId], v);
             }
         });
         renderVehiculosCercanosUI(lista);
@@ -80,7 +63,10 @@
         const lock = AMO.state.lockedVehicles[v.vehicleId];
         const estado = (AMO.state.vehicleStatuses[v.vehicleId] || {}).estado || 'disponible';
         const hasDriver = !!choferDe(v.vehicleId);
-        const bloqueadoPorOtro = (lock && lock.socketId !== AMO.socket.id) || estado === 'en_ruta' || estado === 'entregado';
+        const esBloqueoPropio = !!lock && lock.socketId === AMO.socket.id;
+        const bloqueadoPorOtro = (!!lock && !esBloqueoPropio) ||
+            (estado === 'reservado' && !esBloqueoPropio) ||
+            estado === 'en_ruta' || estado === 'entregado';
         const esMio = selectedClientVehicleId === v.vehicleId && !bloqueadoPorOtro;
         return { hasDriver, bloqueadoPorOtro, esMio };
     }
@@ -88,6 +74,8 @@
     function renderVehiculosCercanosUI(lista) {
         const section = document.getElementById('nearbyVehiclesSection');
         const cont = document.getElementById('nearbyVehiclesList');
+        // Los tooltips de Bootstrap se montan fuera del botón: un botón disabled no recibe hover.
+        cont.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => bootstrap.Tooltip.getInstance(el)?.dispose());
         section.style.display = 'block';
         if (!lista.length) { cont.innerHTML = '<span class="text-muted small">No hay vehículos conectados.</span>'; return; }
         cont.innerHTML = lista.map(v => {
@@ -95,7 +83,12 @@
             let cls = 'amo-pick'; if (!hasDriver || bloqueadoPorOtro) cls += ' disabled'; if (bloqueadoPorOtro) cls += ' taken'; if (esMio) cls += ' selected';
             const driver = choferDe(v.vehicleId);
             const texto = !hasDriver ? 'Sin chofer' : bloqueadoPorOtro ? 'Ocupado' : `${v.vehicleId} · ${v.distancia}km`;
-            return `<button type="button" class="${cls}" data-veh="${v.vehicleId}" title="${driver ? driver.nombre : ''}">${AMO.esc(texto)}</button>`;
+            const tip = !hasDriver
+                ? `Unidad ${v.vehicleId} sin chofer asignado.`
+                : bloqueadoPorOtro
+                    ? `Unidad ${v.vehicleId} ocupada. Espera su liberación.`
+                    : `${driver.nombre} · ${v.distancia} km de distancia`;
+            return `<span class="amo-vehicle-tooltip" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${AMO.esc(tip)}"><button type="button" class="${cls}" data-veh="${v.vehicleId}" ${(!hasDriver || bloqueadoPorOtro) ? 'disabled aria-disabled="true"' : ''}>${AMO.esc(texto)}</button></span>`;
         }).join('');
         cont.querySelectorAll('[data-veh]').forEach(btn => btn.addEventListener('click', () => {
             const v = lista.find(x => x.vehicleId === btn.dataset.veh);
@@ -103,6 +96,12 @@
             if (!hasDriver || bloqueadoPorOtro) return;
             alternarSeleccion(v.vehicleId);
         }));
+        // Reinicia los tooltips de Bootstrap tras cada repintado.
+        cont.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => {
+            const previo = bootstrap.Tooltip.getInstance(el);
+            if (previo) previo.dispose();
+            new bootstrap.Tooltip(el);
+        });
     }
 
     function iniciarTemporizador(vehicleId) {
@@ -125,11 +124,15 @@
         if (b) { b.classList.remove('d-none'); b.textContent = `${s}s`; }
     }
     function desmarcarPorTiempo(vehicleId) {
+        if (selectedClientVehicleId !== vehicleId) return;
+        detenerTemporizador();
         AMO.socket.emit('vehiculo:desbloquear', { vehicleId });
         selectedClientVehicleId = null;
-        document.getElementById('envioVehiculo').value = '';
-        actualizarBadgeSeleccion(null);
-        AMO.toast({ titulo: 'Tiempo agotado', mensaje: `No confirmaste a tiempo. ${vehicleId} fue liberado.`, nivel: 'advertencia' });
+        // El campo oculto conserva la preferencia del borrador al vencer la reserva.
+        const badge = document.getElementById('selectedVehicleBadge');
+        badge.className = 'amo-badge b-slate';
+        badge.textContent = `${vehicleId} preferido · sin reserva`;
+        AMO.toast({ titulo: 'Reserva vencida', mensaje: `Puedes guardar con ${vehicleId} como preferido. Para despachar ahora, vuelve a seleccionarlo.`, nivel: 'advertencia' });
         actualizarVehiculosCercanos();
     }
     function actualizarBadgeSeleccion(vehicleId) {
@@ -140,8 +143,8 @@
     }
 
     function alternarSeleccion(vehicleId) {
-        const { bloqueadoPorOtro } = estadoDeSeleccion({ vehicleId });
-        if (bloqueadoPorOtro) { AMO.toast({ titulo: 'No disponible', mensaje: `La unidad ${vehicleId} está ocupada.`, nivel: 'peligro' }); return; }
+        const { hasDriver, bloqueadoPorOtro } = estadoDeSeleccion({ vehicleId });
+        if (!hasDriver || bloqueadoPorOtro) { AMO.toast({ titulo: 'No disponible', mensaje: `La unidad ${vehicleId} está ocupada o no tiene chofer.`, nivel: 'peligro' }); return; }
         if (selectedClientVehicleId === vehicleId) {
             detenerTemporizador();
             AMO.socket.emit('vehiculo:desbloquear', { vehicleId });
@@ -160,18 +163,12 @@
         actualizarVehiculosCercanos();
     }
 
-    function limpiarMapaCliente() {
+    function liberarSeleccion() {
         detenerTemporizador();
         if (selectedClientVehicleId) { AMO.socket.emit('vehiculo:desbloquear', { vehicleId: selectedClientVehicleId }); selectedClientVehicleId = null; }
-        [originMarker, destMarker, originZoneCircle].forEach(l => l && clientMap && clientMap.removeLayer(l));
-        originMarker = destMarker = originZoneCircle = null;
-        Object.values(clientVehicleMarkers).forEach(m => clientMap && clientMap.removeLayer(m));
-        clientVehicleMarkers = {};
-        originCoords = destCoords = null;
         document.getElementById('envioVehiculo').value = '';
         actualizarBadgeSeleccion(null);
-        document.getElementById('nearbyVehiclesSection').style.display = 'none';
-        document.getElementById('clientCoordsLabel').textContent = 'Haz clic en el mapa';
+        actualizarVehiculosCercanos();
         document.getElementById('targetDestino').checked = true;
     }
 
@@ -180,7 +177,7 @@
         const color = AMO.colorVehiculo(routeData.vehicleId);
         if (layerMap[routeData.vehicleId]) targetMap.removeLayer(layerMap[routeData.vehicleId]);
         const group = L.layerGroup();
-        L.polyline(routeData.waypoints.map(w => [w.lat, w.lng]), { color, weight: 4, opacity: .85, dashArray: '8,8' }).addTo(group);
+        L.polyline(routeData.legs, { color, weight: 4, opacity: .85, smoothFactor: 0 }).addTo(group);
         if (routeData.waypoints[1]) L.marker([routeData.waypoints[1].lat, routeData.waypoints[1].lng], { icon: pedidoPinIcon }).bindPopup('Punto de recogida').addTo(group);
         if (routeData.waypoints[2]) L.marker([routeData.waypoints[2].lat, routeData.waypoints[2].lng], { icon: originPinIcon }).bindPopup('Punto de entrega').addTo(group);
         group.addTo(targetMap);
@@ -209,14 +206,35 @@
         const envio = AMO.state.envios[envioId];
         if (!envio) return;
         activeSelectedEnvioId = envioId;
-        AMO.socket.emit('envio:seleccionar', { envioId });
+        if (['pendiente', 'sin_ruta'].includes(envio.estado)) {
+            if (!envio.origenCoords || !envio.pedidoCoords) {
+                AMO.toast({ titulo: 'Faltan coordenadas', mensaje: 'Agrega ambos puntos con la API antes de despachar.', nivel: 'advertencia' });
+                return;
+            }
+            const unidad = envio.preferredVehicleId ? 'el vehículo ' + envio.preferredVehicleId : 'el primer vehículo disponible';
+            if (!AMO.confirmar('¿Despachar con ' + unidad + '?')) return;
+            AMO.socket.emit('envio:seleccionar', { envioId });
+        }
         const rData = envio.vehicleId && AMO.state.activeDynamicRoutes[envio.vehicleId];
-        if (rData) {
+        if (rData?.envioId === envioId) {
             actualizarBannerRuta(rData);
-            if (clientMap) { pintarRutaDinamica(rData, clientMap, clientRouteLayers); clientMap.fitBounds(L.latLngBounds(rData.waypoints.map(w => [w.lat, w.lng])), { padding: [25, 25] }); }
+            if (clientMap) { pintarRutaDinamica(rData, clientMap, clientRouteLayers); clientMap.fitBounds(L.latLngBounds(rData.legs.flat()), { padding: [25, 25] }); }
         }
         renderEnviosCliente();
     };
+
+    async function apiEnvios(method, id, datos) {
+        const res = await fetch('/api/envios' + (id ? '/' + encodeURIComponent(id) : ''), {
+            method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos)
+        });
+        if (res.status === 204) return;
+        const result = await res.json();
+        if (!res.ok) throw Error(result.error);
+        if (datos?.preferredVehicleId && result.preferredVehicleId !== datos.preferredVehicleId && !result.vehicleId) {
+            AMO.toast({ titulo: 'Vehículo sin guardar', mensaje: 'El servidor usa una versión anterior. Reinicia el backend y usa Editar para elegir el vehículo.', nivel: 'advertencia' });
+        }
+        return result;
+    }
 
     function renderEnviosCliente() {
         const cont = document.getElementById('envioListCliente');
@@ -225,52 +243,218 @@
         cont.innerHTML = mios.map(e => `
             <div class="d-flex flex-column gap-1 px-3 py-3 border-bottom" style="cursor:pointer;${activeSelectedEnvioId === e.id ? 'background:#eff6ff' : ''}" data-envio="${e.id}">
                 <div class="d-flex justify-content-between align-items-center"><b style="font-size:.88rem">${AMO.esc(e.descripcion)}</b><span class="amo-badge ${AMO.badgeEstado(e.estado)}">${AMO.esc(e.estado.replace(/_/g, ' '))}</span></div>
-                <div class="text-muted" style="font-size:.76rem">${e.vehicleId ? `Vehículo ${AMO.esc(e.vehicleId)}` : 'Sin vehículo'} · ${e.id}</div>
+                <div class="small text-break"><span class="text-primary">Recogida</span> ${AMO.esc(e.destino)}<br><span class="text-success">Entrega</span> ${AMO.esc(e.origen)}</div>
+                <div class="text-muted" style="font-size:.76rem">${e.vehicleId ? `Vehículo ${AMO.esc(e.vehicleId)}` : e.preferredVehicleId ? `Vehículo preferido: ${AMO.esc(e.preferredVehicleId)}` : 'Sin vehículo'} · ${e.id}</div>
+                ${['pendiente', 'sin_ruta'].includes(e.estado) ? '<div class="d-flex gap-2"><button data-action="despachar" class="btn btn-primary btn-sm">Despachar</button><button data-action="editar" class="btn btn-outline-secondary btn-sm">Editar</button><button data-action="eliminar" class="btn btn-outline-danger btn-sm">Eliminar</button></div>' : ''}
             </div>`).join('');
-        cont.querySelectorAll('[data-envio]').forEach(el => el.addEventListener('click', () => seleccionarPedido(el.dataset.envio)));
+        cont.querySelectorAll('[data-envio]').forEach(el => el.addEventListener('click', async event => {
+            const id = el.dataset.envio;
+            const action = event.target.closest('button')?.dataset.action;
+            try {
+                if (action === 'eliminar') {
+                    if (AMO.confirmar('¿Eliminar este envío pendiente?')) await apiEnvios('DELETE', id);
+                } else if (action === 'editar') {
+                    AMO.modalForm({
+                        titulo: 'Editar paquete',
+                        valores: await apiEnvios('GET', id),
+                        campos: [
+                            { id: 'descripcion', label: 'Descripción', required: true },
+                            { id: 'pesoKg', label: 'Peso en kg' },
+                            {
+                                id: 'preferredVehicleId', label: 'Vehículo preferido', type: 'select',
+                                placeholder: 'Primer vehículo disponible',
+                                opciones: Object.keys(AMO.state.vehicles).filter(choferDe).map(id => ({
+                                    value: id, label: id + ' · ' + choferDe(id).nombre
+                                }))
+                            }
+                        ],
+                        onSubmit: datos => apiEnvios('PUT', id, datos)
+                    });
+                } else if (action || !['pendiente', 'sin_ruta'].includes(AMO.state.envios[id]?.estado)) {
+                    seleccionarPedido(id);
+                }
+            } catch (err) {
+                AMO.toast({ titulo: 'Envío', mensaje: err.message, nivel: 'peligro' });
+            }
+        }));
+    }
+
+    function renderAvisosCliente() {
+        const cont = document.getElementById('avisosCliente');
+        if (!cont) return;
+        const items = [...AMO.state.novedades].sort((a, b) => b.timestamp - a.timestamp);
+        if (!items.length) { cont.innerHTML = '<div class="amo-empty">Sin avisos por ahora.</div>'; return; }
+        cont.innerHTML = items.map(n => `
+            <div class="px-3 py-3 border-bottom">
+                <div class="d-flex justify-content-between align-items-center mb-1"><b style="font-size:.84rem">${AMO.labelTipoNovedad(n.tipo)}</b><span class="amo-badge ${n.estado === 'resuelta' ? 'b-green' : 'b-amber'}">${n.estado.replace(/_/g, ' ')}</span></div>
+                <div class="small text-muted mb-1">Envío ${AMO.esc(n.envioId || '')}: ${AMO.esc(n.descripcion)}</div>
+                ${n.respuesta ? `<div class="small p-2 rounded-2" style="background:#eff6ff"><b>Centro de despacho:</b> ${AMO.esc(n.respuesta)}</div>` : ''}
+                <div class="text-muted mt-1" style="font-size:.7rem">${AMO.hace(n.timestamp)}</div>
+            </div>`).join('');
     }
 
     document.getElementById('envioForm')?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const vehicleId = document.getElementById('envioVehiculo').value || selectedClientVehicleId;
-        if (!vehicleId) { AMO.toast({ titulo: 'Falta seleccionar vehículo', mensaje: 'Elige un vehículo disponible antes de confirmar.', nivel: 'advertencia' }); return; }
-        detenerTemporizador();
+        const pendiente = e.submitter?.value === 'pendiente';
+        const vehicleId = pendiente ? document.getElementById('envioVehiculo').value || null : selectedClientVehicleId;
+        if (!pendiente && !vehicleId) { AMO.toast({ titulo: 'Falta seleccionar vehículo', mensaje: 'Elige un vehículo disponible antes de confirmar.', nivel: 'advertencia' }); return; }
+        const form = e.target;
+        if (form.dataset.enviando) return;
         try {
-            await AMO.call('envio:crear', {
+            form.dataset.enviando = '1';
+            await direcciones.verificar();
+            if (!pendiente && vehicleId !== selectedClientVehicleId) throw Error('La reserva venció. Selecciona el vehículo otra vez.');
+            const creado = await apiEnvios('POST', null, {
+                socketId: AMO.socket.id,
                 descripcion: document.getElementById('envioDescripcion').value.trim(),
                 pesoKg: document.getElementById('envioPeso').value,
                 origen: document.getElementById('envioOrigen').value.trim(),
                 destino: document.getElementById('envioDestino').value.trim(),
-                origenCoords: originCoords || { lat: -0.2295, lng: -78.5243 },
-                pedidoCoords: destCoords || { lat: -0.1950, lng: -78.4850 },
-                vehicleId
+                origenCoords: originCoords,
+                pedidoCoords: destCoords,
+                vehicleId: pendiente ? null : vehicleId,
+                preferredVehicleId: vehicleId
             });
-            AMO.toast({ titulo: 'Envío creado', mensaje: 'El vehículo fue despachado hacia el punto de recogida.', nivel: 'exito' });
-            e.target.reset();
-            limpiarMapaCliente();
+            activeSelectedEnvioId = creado.id;
+            const guardado = creado.preferredVehicleId ? `Guardado con ${creado.preferredVehicleId} como preferido. La disponibilidad se verifica al despachar.` : 'Guardado sin despachar.';
+            AMO.toast({ titulo: 'Envío creado', mensaje: pendiente ? guardado : 'Calculando el recorrido por calles.', nivel: 'exito' });
+            form.elements.envioDescripcion.value = '';
+            form.elements.envioPeso.value = '';
+            liberarSeleccion();
         } catch (err) {
             AMO.toast({ titulo: 'No se pudo crear el envío', mensaje: err.message, nivel: 'peligro' });
+        } finally {
+            delete form.dataset.enviando;
         }
     });
 
     AMO.onInitAdd((data) => {
         if (!esCliente()) return;
         iniciarClientMap();
+        if (!restaurado) {
+            direcciones.restaurar();
+            restaurado = true;
+        }
         renderEnviosCliente();
+        renderAvisosCliente();
+        AMO.socket.on('novedad:nueva', (n) => { AMO.state.novedades.push(n); renderAvisosCliente(); });
+        AMO.socket.on('novedad:actualizada', (n) => {
+            const i = AMO.state.novedades.findIndex(x => x.id === n.id);
+            if (i >= 0) AMO.state.novedades[i] = n; else AMO.state.novedades.push(n);
+            renderAvisosCliente();
+        });
         AMO.socket.on('telemetry', (v) => { AMO.state.vehicles[v.vehicleId] = v; actualizarVehiculosCercanos(); });
-        AMO.socket.on('vehiculo:bloqueado', () => actualizarVehiculosCercanos());
-        AMO.socket.on('vehiculo:desbloqueado', () => actualizarVehiculosCercanos());
-        AMO.socket.on('vehiculo:bloqueo_rechazado', (d) => AMO.toast({ titulo: 'Vehículo ocupado', mensaje: d.message, nivel: 'peligro' }));
-        AMO.socket.on('vehiculo:tiempo_agotado', (d) => AMO.toast({ titulo: 'Tiempo agotado', mensaje: d.message, nivel: 'advertencia' }));
+        AMO.socket.on('vehiculo:ficha_eliminada', ({ id }) => {
+            delete AMO.state.vehicles[id];
+            clientVehicleMarkers[id]?.remove();
+            delete clientVehicleMarkers[id];
+            actualizarVehiculosCercanos();
+        });
+        AMO.socket.on('vehiculo:bloqueado', (bloqueo) => {
+            AMO.state.lockedVehicles[bloqueo.vehicleId] = bloqueo;
+            AMO.state.vehicleStatuses[bloqueo.vehicleId] = { estado: 'reservado', envioId: null };
+            actualizarVehiculosCercanos();
+        });
+        AMO.socket.on('vehiculo:desbloqueado', ({ vehicleId }) => {
+            delete AMO.state.lockedVehicles[vehicleId];
+            actualizarVehiculosCercanos();
+        });
+        AMO.socket.on('vehiculo:estado', ({
+            vehicleId,
+            estado,
+            envioId
+        }) => {
+
+            // Actualizar estado local del vehículo.
+            AMO.state.vehicleStatuses[vehicleId] = {
+                estado,
+                envioId
+            };
+
+            // Volver a pintar la lista de vehículos.
+            actualizarVehiculosCercanos();
+
+        });
+        AMO.socket.on('vehiculo:bloqueo_rechazado', (d) => {
+            if (selectedClientVehicleId === d.vehicleId) {
+                detenerTemporizador();
+                selectedClientVehicleId = null;
+                document.getElementById('envioVehiculo').value = '';
+                actualizarBadgeSeleccion(null);
+            }
+            actualizarVehiculosCercanos();
+            AMO.toast({ titulo: 'Vehículo ocupado', mensaje: d.message, nivel: 'peligro' });
+        });
+        AMO.socket.on('vehiculo:tiempo_agotado', d => desmarcarPorTiempo(d.vehicleId));
+        const mostrarRuta = r => {
+            activeSelectedEnvioId = r.envioId;
+            pintarRutaDinamica(r, clientMap, clientRouteLayers);
+            clientMap.fitBounds(r.legs.flat(), { padding: [30, 30], maxZoom: 17 });
+            actualizarBannerRuta(r);
+        };
+        actualizarVehiculosCercanos();
+        Object.values(AMO.state.activeDynamicRoutes).forEach(mostrarRuta);
+        AMO.socket.on('ruta:dinamica', mostrarRuta);
+        AMO.socket.on('envio:eliminado', renderEnviosCliente);
+        AMO.socket.on('vehiculo:liberado', ({ vehicleId }) => {
+            clientRouteLayers[vehicleId]?.remove();
+            delete clientRouteLayers[vehicleId];
+        });
         AMO.socket.on('envio:creado', (e) => { AMO.state.envios[e.id] = e; renderEnviosCliente(); });
         AMO.socket.on('envio:actualizado', (e) => {
-            AMO.state.envios[e.id] = e; renderEnviosCliente();
-            if (e.id === activeSelectedEnvioId && e.vehicleId && AMO.state.activeDynamicRoutes[e.vehicleId]) actualizarBannerRuta(AMO.state.activeDynamicRoutes[e.vehicleId]);
-        });
-        AMO.socket.on('ruta:dinamica', (r) => {
-            AMO.state.activeDynamicRoutes[r.vehicleId] = r;
-            const envio = Object.values(AMO.state.envios).find(e => e.vehicleId === r.vehicleId && e.clienteId === AMO.state.usuario.clienteId);
-            if (envio && (envio.id === activeSelectedEnvioId || !activeSelectedEnvioId)) { activeSelectedEnvioId = envio.id; actualizarBannerRuta(r); if (clientMap) pintarRutaDinamica(r, clientMap, clientRouteLayers); }
+
+            // Actualizar los datos del pedido.
+            AMO.state.envios[e.id] = e;
+
+            // Actualizar la lista de mis pedidos.
+            renderEnviosCliente();
+
+            if (e.estado === 'sin_ruta') AMO.toast({ titulo: 'Sin ruta disponible', mensaje: 'Pulsa Despachar para reintentar.', nivel: 'advertencia' });
+            // SI EL PEDIDO TERMINÓ
+            if (
+                e.id === activeSelectedEnvioId &&
+                ['entregado', 'cancelado'].includes(e.estado)
+            ) {
+
+                // Ocultar el banner del recorrido.
+                actualizarBannerRuta(null);
+
+                // Quitar el pedido seleccionado.
+                activeSelectedEnvioId = null;
+
+                // Eliminar la ruta dibujada en el mapa.
+                if (e.vehicleId) {
+
+                    delete AMO.state.activeDynamicRoutes[e.vehicleId];
+
+                    if (
+                        clientRouteLayers[e.vehicleId] &&
+                        clientMap
+                    ) {
+
+                        clientMap.removeLayer(
+                            clientRouteLayers[e.vehicleId]
+                        );
+
+                        delete clientRouteLayers[e.vehicleId];
+                    }
+                }
+
+                return;
+            }
+
+            // Si el pedido continúa, actualizar su recorrido.
+            if (
+                e.id === activeSelectedEnvioId &&
+                e.vehicleId &&
+                AMO.state.activeDynamicRoutes[e.vehicleId]
+            ) {
+
+                actualizarBannerRuta(
+                    AMO.state.activeDynamicRoutes[e.vehicleId]
+                );
+            }
+
         });
     });
 
@@ -284,6 +468,30 @@
     // =================================================================
     // PORTAL CHOFER
     // =================================================================
+    let choferMap = null, choferMarker = null, choferRouteLayer = null;
+
+    function iniciarMapaChofer() {
+        if (choferMap || !document.getElementById('mapaChofer')) return;
+        choferMap = L.map('mapaChofer').setView([-0.2295, -78.5243], 12);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(choferMap);
+    }
+
+    function pintarMapaChofer() {
+        if (!choferMap) return;
+        const ch = AMO.state.choferes[AMO.state.usuario.choferId];
+        const v = ch?.vehicleId ? AMO.state.vehicles[ch.vehicleId] : null;
+        if (v) {
+            if (!choferMarker) choferMarker = L.marker([v.lat, v.lng], { icon: AMO.iconoVehiculo(ch.vehicleId) }).addTo(choferMap);
+            else AMO.moverMarcador(choferMarker, v);
+            choferMap.panTo([v.lat, v.lng], { animate: true });
+        }
+        const ruta = ch?.vehicleId ? AMO.state.activeDynamicRoutes[ch.vehicleId] : null;
+        if (ruta && ruta.waypoints) {
+            if (choferRouteLayer) choferMap.removeLayer(choferRouteLayer);
+            choferRouteLayer = L.polyline(ruta.legs, { color: AMO.colorVehiculo(ch.vehicleId), weight: 4, smoothFactor: 0 }).addTo(choferMap);
+        }
+    }
+
     function renderChoferInfo() {
         const el = document.getElementById('choferInfo');
         const ch = AMO.state.choferes[AMO.state.usuario.choferId];
@@ -293,9 +501,23 @@
         const envio = envioId ? AMO.state.envios[envioId] : null;
         let html = `<div class="d-flex align-items-center gap-2 mb-2"><div class="amo-avatar">${ch.nombre.split(' ').map(p => p[0]).slice(0, 2).join('')}</div><div><b>${AMO.esc(ch.nombre)}</b><div class="text-muted" style="font-size:.78rem">${ch.vehicleId ? AMO.esc(ch.vehicleId) : 'Sin vehículo asignado'}</div></div></div>`;
         if (v) html += `<div class="small text-muted mb-2">Velocidad actual: ${(v.speed || 0).toFixed(0)} km/h · Estado: <span class="amo-badge ${AMO.badgeEstado(v.status)}">${AMO.esc((v.status || '').replace(/_/g, ' '))}</span></div>`;
-        if (envio) html += `<div class="p-2 rounded-3" style="background:#f8fafc"><b style="font-size:.84rem">Envío ${envio.id}</b><div class="small text-muted">${AMO.esc(envio.descripcion)}</div><div class="small text-muted mt-1">Recogida: ${AMO.esc(envio.destino)}<br>Entrega: ${AMO.esc(envio.origen)}</div></div>`;
-        else html += '<div class="amo-empty py-3">Sin envío asignado en este momento.</div>';
+        if (envio && !['entregado', 'cancelado'].includes(envio.estado)) {
+            html += `<div class="p-2 rounded-3" style="background:#f8fafc"><b style="font-size:.84rem">Envío ${envio.id}</b><div class="small text-muted">${AMO.esc(envio.descripcion)}</div><div class="small text-muted mt-1">Recogida: ${AMO.esc(envio.destino)}<br>Entrega: ${AMO.esc(envio.origen)}</div>
+                <button class="btn btn-success btn-sm w-100 mt-2" data-confirmar-entrega="${envio.id}"><i class="bi bi-check2-circle me-1"></i>Confirmar entrega y liberar vehículo</button>
+            </div>`;
+        } else {
+            html += '<div class="amo-empty py-3">Sin envío asignado en este momento.</div>';
+        }
         el.innerHTML = html;
+        el.querySelector('[data-confirmar-entrega]')?.addEventListener('click', async (e) => {
+            const id = e.target.closest('[data-confirmar-entrega]').dataset.confirmarEntrega;
+            try {
+                await AMO.call('envio:entregar', { envioId: id });
+                AMO.toast({ titulo: 'Entrega confirmada', mensaje: 'El vehículo quedó libre para un nuevo envío.', nivel: 'exito' });
+            } catch (err) {
+                AMO.toast({ titulo: 'No se pudo confirmar', mensaje: err.message, nivel: 'peligro' });
+            }
+        });
     }
 
     function renderMisNovedades() {
@@ -328,20 +550,35 @@
 
     AMO.onInitAdd((data) => {
         if (!esChofer()) return;
+        iniciarMapaChofer();
         renderChoferInfo();
         renderMisNovedades();
-        AMO.socket.on('telemetry', (v) => { AMO.state.vehicles[v.vehicleId] = v; if (document.querySelector('[data-view="jornada"]').classList.contains('active')) renderChoferInfo(); });
+        pintarMapaChofer();
+        AMO.socket.on('telemetry', (v) => {
+            AMO.state.vehicles[v.vehicleId] = v;
+            if (document.querySelector('[data-view="jornada"]').classList.contains('active')) { renderChoferInfo(); pintarMapaChofer(); }
+        });
         AMO.socket.on('vehiculo:estado', ({ vehicleId }) => { if (AMO.state.choferes[AMO.state.usuario.choferId]?.vehicleId === vehicleId) renderChoferInfo(); });
+        AMO.socket.on('ruta:dinamica', (r) => {
+            AMO.state.activeDynamicRoutes[r.vehicleId] = r;
+            if (AMO.state.choferes[AMO.state.usuario.choferId]?.vehicleId === r.vehicleId) pintarMapaChofer();
+        });
         AMO.socket.on('envio:actualizado', () => renderChoferInfo());
+        AMO.socket.on('vehiculo:liberado', ({ vehicleId }) => {
+            if (AMO.state.choferes[AMO.state.usuario.choferId]?.vehicleId === vehicleId) choferRouteLayer?.remove();
+        });
         AMO.socket.on('novedad:actualizada', (n) => {
             const i = AMO.state.novedades.findIndex(x => x.id === n.id);
             if (i >= 0) AMO.state.novedades[i] = n; else AMO.state.novedades.push(n);
             renderMisNovedades();
         });
+        AMO.socket.on('novedad:nueva', (n) => { AMO.state.novedades.push(n); renderMisNovedades(); });
     });
 
     AMO.onVistaAdd((view) => {
         if (!esChofer() || view !== 'jornada') return;
-        renderChoferInfo(); renderMisNovedades();
+        iniciarMapaChofer();
+        setTimeout(() => choferMap && choferMap.invalidateSize(), 50);
+        renderChoferInfo(); renderMisNovedades(); pintarMapaChofer();
     });
 })();

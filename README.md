@@ -1,6 +1,6 @@
-# Centro de Despacho Logístico — Fase 1 (Primer Parcial)
+# Centro de Despacho Logístico
 
-Cubre lo que pide el sílabo para la UC1: sockets TCP/UDP (Lab1) + WebSockets (Lab2) + concurrencia.
+En el Laboratorio 1 se trabajó con sockets UDP y en el Laboratorio 2 se incorporaron WebSockets para sincronizar el mapa y los envíos en tiempo real.
 
 ## Arquitectura
 
@@ -8,55 +8,45 @@ Cubre lo que pide el sílabo para la UC1: sockets TCP/UDP (Lab1) + WebSockets (L
 simulator (UDP) --> backend: gateway UDP --> Socket.io --> frontend (dashboard + mapa)
 ```
 
-- **simulator/fleet-simulator.js**: proceso independiente que simula 3 vehículos moviéndose por rutas predefinidas y emite su telemetría (lat, lng, velocidad, estado) por un socket UDP crudo. No usa Socket.io.
-- **backend/server.js**: tiene dos servidores en paralelo:
-  - Un **gateway UDP** (`dgram`) que recibe la telemetría del simulador, la valida y la guarda en memoria.
-  - Un servidor **Socket.io** que reemite esa telemetría en tiempo real a todos los navegadores conectados, y maneja el reporte de incidencias.
-- **backend/public/**: dashboard web (HTML/JS plano, sin framework) con mapa en vivo (Leaflet) y métricas.
+- **simulator/fleet-simulator.js** simula el recorrido de los vehículos y envía su ubicación, velocidad y estado por UDP cada dos segundos.
+- **backend/server.js** recibe la telemetría mediante un gateway UDP y la distribuye con Socket.io a los navegadores conectados. También gestiona los envíos y las incidencias.
+- **backend/public/** contiene el panel web con el mapa en vivo de Leaflet y las métricas de la flota.
 
 ## Cómo correrlo
 
-Necesitas dos terminales abiertas al mismo tiempo (backend y simulador).
+Antes de iniciar, asegúrate de que MongoDB esté en ejecución. Si aún no tienes `backend/.env`, copia `backend/.env.example` como `backend/.env`, revisa `MONGO_URI` y asigna a `JWT_SECRET` una clave aleatoria de al menos 32 caracteres.
 
-**Terminal 1 — Backend:**
+Abre dos terminales desde la raíz del proyecto.
+
+**Terminal 1 — Backend**
+
 ```bash
 cd backend
 npm install
 npm start
 ```
-Esto levanta:
-- El dashboard en http://localhost:3000
-- El gateway UDP escuchando en el puerto 41234
 
-**Terminal 2 — Simulador:**
+El panel está disponible en http://localhost:3000 y el gateway UDP escucha en el puerto 41234.
+
+**Terminal 2 — Simulador**
+
 ```bash
 cd simulator
 node fleet-simulator.js
 ```
-Empieza a emitir telemetría de 3 vehículos (V001, V002, V003) cada 2 segundos.
 
-Abre http://localhost:3000 en el navegador — vas a ver los 3 vehículos moviéndose en el mapa en tiempo real, y si abres varias pestañas, todas se actualizan a la vez (eso es lo que demuestra la sincronización de estado vía WebSockets).
+Los vehículos V001, V002 y V003 permanecen en su base hasta que se les asigna un envío.
 
-## Roles (sin login, solo selector)
+## Roles
 
-El dashboard tiene 3 botones arriba para cambiar de rol — no hay usuario/contraseña todavía (eso es Fase 2 con JWT), cada quien se identifica con su ID para ver solo lo suyo:
+- **Administrador**. Supervisa la flota en el mapa, registra clientes, choferes y vehículos, planifica rutas y atiende incidencias.
+- **Cliente**. Crea envíos, consulta sus pedidos y sigue el recorrido del vehículo.
+- **Chofer**. Consulta su vehículo y la ruta asignada, reporta incidencias y confirma entregas.
 
-- **Administrador**: ve el mapa en vivo, da de alta Clientes, Choferes y Rutas (asignando chofer + vehículo), y ve todos los envíos.
-- **Cliente**: escribe su ID de cliente (se lo da el administrador cuando lo crea, ej. `C1`), crea envíos y ve el estado de los suyos.
-- **Chofer**: elige su usuario de una lista, ve su vehículo/ruta asignada en vivo, y reporta incidencias.
+## Laboratorio 3 — API REST
 
-Para probarlo de punta a punta: entra como Administrador, crea un cliente y un chofer (asígnale un vehículo, ej. V001), crea una ruta con ese chofer. Luego cambia a Cliente, pon el ID que te dio el admin (ej. `C1`) y crea un envío. Cambia a Chofer, elige el chofer que creaste, y repórtale una incidencia — todo se sincroniza en vivo entre las 3 vistas (y entre pestañas/computadoras distintas).
+Se adaptó el ejemplo de reservas del laboratorio a la gestión de envíos del proyecto.
 
-## Qué falta para completar el alcance del Lab2 (sección de preguntas/actividades)
-
-Ya cubre: temperatura en vivo, múltiples clientes sincronizados, alertas de anomalías. Si el profe pide además lo de la guía del Lab2 (nombre sobre el asiento, tooltip, precios, panel de administrador), lo equivalente acá sería:
-- Mostrar el conductor/placa asignado a cada vehículo (como el "nombre sobre el asiento")
-- Tooltip con detalle al pasar el mouse sobre un marcador (ya hay un popup básico, se puede enriquecer)
-- Vista de administrador separada con todas las unidades, incidencias y botón de "resetear simulación"
-
-## Qué queda para Fase 2 y 3 (no es parte de este parcial)
-
-- Autenticación JWT para despachadores
-- Persistencia real (PostgreSQL + Prisma) — por ahora el estado vive en memoria
-- Message Broker para alertas de emergencia
-- Separación en microservicios / clúster y balanceo de carga
+- Se implementaron el registro, el inicio de sesión y la recuperación de contraseña. Las contraseñas se protegen con bcrypt y los tokens JWT permiten validar el acceso a las rutas protegidas.
+- Se implementó el CRUD de envíos en `/api/envios`. Cada cliente puede crear y consultar sus propios envíos, así como editar o eliminar los que estén pendientes o sin ruta.
+- Se integró MongoDB mediante Mongoose para guardar las cuentas, los perfiles de cada rol, los vehículos, las rutas, los envíos, las incidencias y las notificaciones.

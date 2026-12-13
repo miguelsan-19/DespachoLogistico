@@ -59,15 +59,8 @@ const fallbackState = {
 
 // =====================================================================
 // RUTAS DINÁMICAS ASIGNADAS POR EL CLIENTE / BACKEND
-// Estructura: dynamicRoutes[vehicleId] = {
-//   envioId: 'E1',
-//   waypoints: [ {lat, lng, label}, ... ], // [inicio, pedido, origen]
-//   currentLeg: 0 (0: hacia_pedido, 1: hacia_origen, 2: entregado),
-//   progress: 0 (de 0 a 1),
-//   pauseTicks: 0 (pausa simulada al recoger el pedido),
-//   status: 'hacia_pedido'
-// }
-// =====================================================================
+const { inflateRawSync } = require('node:zlib');
+const { prepareLeg, advance } = require('./movement');
 const dynamicRoutes = {};
 
 function lerp(a, b, t) {
@@ -81,32 +74,43 @@ function lerp(a, b, t) {
 client.on('message', (msg, rinfo) => {
     try {
         const data = JSON.parse(msg.toString());
-        if (data.type === 'assign_route') {
-            const { vehicleId, envioId, waypoints } = data;
-            if (vehicleId && Array.isArray(waypoints) && waypoints.length >= 2) {
-                dynamicRoutes[vehicleId] = {
-                    envioId: envioId || null,
-                    waypoints,
-                    currentLeg: 0,
-                    progress: 0,
-                    pauseTicks: 0,
-                    status: 'hacia_pedido'
-                };
-
-                console.log(`\n======================================================`);
-                console.log(`[UDP in] 🚀 RUTA DINÁMICA ASIGNADA A ${vehicleId} (Envío: ${envioId || 'N/A'})`);
-                console.log(`  1. Origen vehículo: lat=${waypoints[0].lat.toFixed(4)}, lng=${waypoints[0].lng.toFixed(4)}`);
-                console.log(`  2. Dónde está el pedido: lat=${waypoints[1].lat.toFixed(4)}, lng=${waypoints[1].lng.toFixed(4)}`);
-                if (waypoints[2]) {
-                    console.log(`  3. Destino / Origen del cliente: lat=${waypoints[2].lat.toFixed(4)}, lng=${waypoints[2].lng.toFixed(4)}`);
-                }
-                console.log(`======================================================\n`);
+        if (data.type === 'fleet_info' && Array.isArray(data.flota)) {
+            const ids = new Set();
+            for (const [id, lat, lng] of data.flota) {
+                if (!/^V\d+$/.test(id) || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+                ids.add(id);
+                // No reiniciar la posición de las unidades ya presentes.
+                fixedPositions[id] ??= { lat, lng };
             }
+            for (const id of Object.keys(fixedPositions)) {
+                if (!ids.has(id) && !dynamicRoutes[id]) delete fixedPositions[id];
+            }
+        } else if (data.type === 'assign_route') {
+            const { vehicleId, envioId, geometry } = data;
+            if (!Object.hasOwn(fixedPositions, vehicleId)) return;
+            const legs = JSON.parse(inflateRawSync(Buffer.from(geometry, 'base64'),
+                { maxOutputLength: 1024 * 1024 }).toString()).map(prepareLeg);
+            dynamicRoutes[vehicleId] = { envioId, legs, leg: 0, tick: 0, pause: 0 };
+            console.log('[UDP] Ruta recibida', vehicleId, envioId);
         } else if (data.type === 'cancel_route') {
             const { vehicleId } = data;
             if (vehicleId && dynamicRoutes[vehicleId]) {
                 delete dynamicRoutes[vehicleId];
                 console.log(`[UDP in] Ruta dinámica cancelada para ${vehicleId}`);
+            }
+        } else if (data.type === 'add_vehicle') {
+            const { vehicleId, lat, lng } = data;
+            if (vehicleId) {
+                fixedPositions[vehicleId] = { lat: Number(lat) || PUNTO_UNICO.lat, lng: Number(lng) || PUNTO_UNICO.lng };
+                console.log(`[UDP in] Vehículo nuevo registrado en el simulador: ${vehicleId}`);
+            }
+        } else if (data.type === 'remove_vehicle') {
+            const { vehicleId } = data;
+            if (vehicleId) {
+                delete fixedPositions[vehicleId];
+                delete dynamicRoutes[vehicleId];
+                delete fallbackState[vehicleId];
+                console.log(`[UDP in] Vehículo dado de baja en el simulador: ${vehicleId}`);
             }
         }
     } catch (err) {
@@ -116,94 +120,16 @@ client.on('message', (msg, rinfo) => {
 
 // Vincular socket para escuchar en SIMULATOR_PORT
 client.bind(SIMULATOR_PORT, () => {
+    const sincronizar = () => client.send(Buffer.from('{"type":"sync_fleet"}'), TARGET_PORT, TARGET_HOST);
+    sincronizar();
+    setInterval(sincronizar, 15000);
     console.log(`[UDP in] Simulador de flota escuchando comandos en el puerto ${SIMULATOR_PORT}`);
 });
 
 function calculateNextVehicleState(vehicleId) {
     // Caso 1: El vehículo tiene una ruta dinámica activa
     if (dynamicRoutes[vehicleId]) {
-        const r = dynamicRoutes[vehicleId];
-        const wp = r.waypoints;
-
-        // Tramo 0: Posición actual del auto -> Dónde está el pedido
-        if (r.currentLeg === 0) {
-            const from = wp[0];
-            const to = wp[1];
-
-            const lat = lerp(from.lat, to.lat, r.progress);
-            const lng = lerp(from.lng, to.lng, r.progress);
-            const speed = 40 + Math.floor(Math.random() * 15); // 40-55 km/h
-            const status = 'hacia_pedido';
-
-            r.progress += 0.08;
-            if (r.progress >= 1) {
-                // Llegó a donde está el pedido!
-                r.progress = 0;
-                r.currentLeg = 1;
-                r.pauseTicks = 2; // Pausa de 2 ticks (4 seg) simulando recogida
-                return {
-                    lat: to.lat,
-                    lng: to.lng,
-                    speed: 0,
-                    status: 'recogiendo_pedido',
-                    envioId: r.envioId
-                };
-            }
-
-            return { lat, lng, speed, status, envioId: r.envioId };
-        }
-
-        // Pausa temporal en el punto del pedido (recogiendo el paquete)
-        if (r.pauseTicks > 0) {
-            r.pauseTicks--;
-            const point = wp[1];
-            return {
-                lat: point.lat,
-                lng: point.lng,
-                speed: 0,
-                status: 'recogiendo_pedido',
-                envioId: r.envioId
-            };
-        }
-
-        // Tramo 1: Dónde está el pedido -> Al origen del cliente / entrega
-        if (r.currentLeg === 1) {
-            const from = wp[1];
-            const to = wp[2] || wp[0];
-
-            const lat = lerp(from.lat, to.lat, r.progress);
-            const lng = lerp(from.lng, to.lng, r.progress);
-            const speed = 42 + Math.floor(Math.random() * 12); // 42-54 km/h
-            const status = 'hacia_origen';
-
-            r.progress += 0.08;
-            if (r.progress >= 1) {
-                // Llegó al origen final!
-                r.progress = 1;
-                r.currentLeg = 2;
-                fixedPositions[vehicleId] = { lat: to.lat, lng: to.lng };
-                return {
-                    lat: to.lat,
-                    lng: to.lng,
-                    speed: 0,
-                    status: 'entregado',
-                    envioId: r.envioId
-                };
-            }
-
-            return { lat, lng, speed, status, envioId: r.envioId };
-        }
-
-        // Tramo 2: Ya completó la ruta y permanece en el origen
-        const finalPoint = wp[2] || wp[1];
-        fixedPositions[vehicleId] = { lat: finalPoint.lat, lng: finalPoint.lng };
-        return {
-            lat: finalPoint.lat,
-            lng: finalPoint.lng,
-            speed: 0,
-            status: 'entregado',
-            envioId: r.envioId
-        };
+        return advance(dynamicRoutes[vehicleId], TICK_MS);
     }
 
     // Caso 2: Sin ruta dinámica y en MODO ESTÁTICO
@@ -257,6 +183,8 @@ function tick() {
             vehicleId,
             lat: Number(state.lat.toFixed(6)),
             lng: Number(state.lng.toFixed(6)),
+            leg: state.leg,
+            cursor: state.cursor,
             speed: state.speed,
             status: state.status,
             envioId: state.envioId,

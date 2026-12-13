@@ -21,7 +21,7 @@
         if (!markers[v.vehicleId]) {
             markers[v.vehicleId] = L.marker([v.lat, v.lng], { icon: AMO.iconoVehiculo(v.vehicleId) }).addTo(map);
         } else {
-            markers[v.vehicleId].setLatLng([v.lat, v.lng]);
+            AMO.moverMarcador(markers[v.vehicleId], v);
         }
         const ficha = AMO.state.vehiculosInfo[v.vehicleId];
         markers[v.vehicleId].bindPopup(`<b>${AMO.esc(v.vehicleId)}</b>${ficha ? ' · ' + AMO.esc(ficha.placa) : ''}<br>Velocidad: ${(v.speed || 0).toFixed(0)} km/h<br>Estado: ${AMO.esc(v.status)}`);
@@ -44,10 +44,16 @@
         if (!vs.length) { lista.innerHTML = '<div class="amo-empty">Sin unidades registradas</div>'; return; }
         lista.innerHTML = vs.map(v => {
             const ficha = AMO.state.vehiculosInfo[v.vehicleId] || {};
+            const estadoReserva = AMO.state.vehicleStatuses[v.vehicleId]?.estado || (AMO.state.lockedVehicles[v.vehicleId] ? 'reservado' : 'disponible');
+            const reservado = estadoReserva === 'reservado';
+            const estadoVisible = reservado ? 'Reservado' : estadoReserva === 'en_ruta' ? 'En ruta' : estadoReserva === 'disponible' ? 'Disponible' : estadoReserva.replace(/_/g, ' ');
+            const claseEstado = { disponible: 'b-green', reservado: 'b-amber', en_ruta: 'b-blue', entregado: 'b-slate' }[estadoReserva] || 'b-slate';
+            const clienteReserva = AMO.state.clientes[AMO.state.lockedVehicles[v.vehicleId]?.clienteId]?.nombre;
+            const detalle = reservado ? `Reservado${clienteReserva ? ' por ' + clienteReserva : ''}` : estadoVisible;
             return `<div class="d-flex align-items-center gap-2 px-3 py-2 border-bottom" style="font-size:.82rem">
                 <span style="width:10px;height:10px;border-radius:50%;background:${AMO.colorVehiculo(v.vehicleId)};flex-shrink:0"></span>
                 <div class="flex-grow-1"><b>${AMO.esc(v.vehicleId)}</b> ${ficha.placa ? '· ' + AMO.esc(ficha.placa) : ''}<div class="text-muted" style="font-size:.72rem">${(v.speed || 0).toFixed(0)} km/h</div></div>
-                <span class="amo-badge ${AMO.badgeEstado(v.status)}">${AMO.esc((v.status || '').replace(/_/g, ' '))}</span>
+                <span class="amo-badge ${claseEstado}" title="${AMO.esc(detalle)}">${AMO.esc(estadoVisible)}</span>
             </div>`;
         }).join('');
     }
@@ -67,12 +73,28 @@
         const items = Object.values(AMO.state.vehiculosInfo);
         if (!items.length) { tbody.innerHTML = '<tr><td colspan="6" class="amo-empty">Sin vehículos registrados</td></tr>'; return; }
         tbody.innerHTML = items.map(v => {
-            const estado = (AMO.state.vehicleStatuses[v.id] || {}).estado || 'disponible';
+            const estado = (AMO.state.vehicleStatuses[v.id] || {}).estado || (AMO.state.lockedVehicles[v.id] ? 'reservado' : 'disponible');
             const badge = { disponible: 'b-green', reservado: 'b-amber', en_ruta: 'b-blue', entregado: 'b-slate' }[estado] || 'b-slate';
+            const puedeLiberar = estado === 'entregado';
+            const clienteReserva = AMO.state.clientes[AMO.state.lockedVehicles[v.id]?.clienteId]?.nombre;
+            const detalle = estado === 'reservado' ? `Reservado${clienteReserva ? ' por ' + clienteReserva : ''}` : estado.replace(/_/g, ' ');
             return `<tr>
                 <td><b>${AMO.esc(v.placa)}</b></td><td>${AMO.esc(v.marca)} ${AMO.esc(v.modelo)}</td><td>${AMO.esc(v.tipo)}</td><td>${v.capacidadKg} kg</td>
-                <td><span class="amo-badge ${badge}">${estado.replace(/_/g, ' ')}</span></td>
-                <td class="text-end"><button class="btn btn-sm btn-light border me-1" data-editar-vehiculo="${v.id}"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-light border text-danger" data-eliminar-vehiculo="${v.id}"><i class="bi bi-trash"></i></button></td>
+                <td><span class="amo-badge ${badge}" title="${AMO.esc(detalle)}">${AMO.esc(detalle)}</span></td>
+                <td class="text-end">
+                   <button class="btn btn-sm btn-light border me-1" data-editar-vehiculo="${v.id}" title="Editar vehículo"><i class="bi bi-pencil"></i></button>
+                   <button class="btn btn-sm btn-light border text-danger" data-eliminar-vehiculo="${v.id}" title="Eliminar vehículo"><i class="bi bi-trash"></i></button>
+                   ${puedeLiberar ? `
+    <button
+        type="button"
+        class="btn btn-sm btn-success me-1"
+        data-liberar-vehiculo="${v.id}"
+        title="Liberar vehículo entregado">
+
+        <i class="bi bi-unlock me-1"></i>
+        Liberar
+    </button>
+` : ''}  </td>
             </tr>`;
         }).join('');
         tbody.querySelectorAll('[data-editar-vehiculo]').forEach(b => b.addEventListener('click', () => abrirFormVehiculo(b.dataset.editarVehiculo)));
@@ -80,6 +102,11 @@
             if (!AMO.confirmar('¿Eliminar este vehículo?')) return;
             try { await AMO.call('vehiculo:eliminar', { id: b.dataset.eliminarVehiculo }); AMO.toast({ titulo: 'Vehículo eliminado', mensaje: 'Se eliminó correctamente.', nivel: 'exito' }); }
             catch (e) { AMO.toast({ titulo: 'No se pudo eliminar', mensaje: e.message, nivel: 'peligro' }); }
+        }));
+        tbody.querySelectorAll('[data-liberar-vehiculo]').forEach(b => b.addEventListener('click', async () => {
+            if (!AMO.confirmar('¿Liberar este vehículo a la fuerza? Si tenía un envío activo, se cancelará y se le avisará al cliente.')) return;
+            try { await AMO.call('vehiculo:forzar_liberar', { vehicleId: b.dataset.liberarVehiculo }); AMO.toast({ titulo: 'Vehículo liberado', mensaje: '', nivel: 'exito' }); }
+            catch (e) { AMO.toast({ titulo: 'No se pudo liberar', mensaje: e.message, nivel: 'peligro' }); }
         }));
     }
 
@@ -133,6 +160,7 @@
             campos: [
                 { id: 'nombre', label: 'Nombre completo', required: true },
                 { id: 'cedula', label: 'Cédula' },
+                { id: 'licencia', label: 'Licencia de conducir' },
                 { id: 'telefono', label: 'Teléfono' },
                 { id: 'vehicleId', label: 'Vehículo asignado', type: 'select', placeholder: 'Sin asignar', opciones: vehiculosLibres.map(v => ({ value: v.id, label: `${v.id} · ${v.placa}` })) },
                 ...(c ? [] : [
@@ -217,21 +245,59 @@
         });
     });
 
-    // ---------------- Envíos (admin) ----------------
+    // ---------------- Envíos activos (admin) ----------------
     function renderEnviosAdmin() {
         const tbody = document.getElementById('tablaEnviosAdmin');
-        const items = Object.values(AMO.state.envios).sort((a, b) => (b.creadoEn || 0) - (a.creadoEn || 0));
-        if (!items.length) { tbody.innerHTML = '<tr><td colspan="6" class="amo-empty">Sin envíos registrados</td></tr>'; return; }
+        const items = Object.values(AMO.state.envios).filter(e => !['entregado', 'cancelado'].includes(e.estado)).sort((a, b) => (b.creadoEn || 0) - (a.creadoEn || 0));
+        if (!items.length) { tbody.innerHTML = '<tr><td colspan="6" class="amo-empty">No hay envíos activos en este momento</td></tr>'; return; }
         tbody.innerHTML = items.map(e => {
             const cliente = AMO.state.clientes[e.clienteId];
-            const terminado = e.estado === 'entregado';
             return `<tr>
                 <td><b>${AMO.esc(e.id)}</b></td><td>${AMO.esc(cliente?.nombre || e.clienteId)}</td><td>${AMO.esc(e.descripcion)}</td>
                 <td>${e.vehicleId ? AMO.esc(e.vehicleId) : '-'}</td><td><span class="amo-badge ${AMO.badgeEstado(e.estado)}">${AMO.esc(e.estado.replace(/_/g, ' '))}</span></td>
-                <td class="text-end">${terminado && e.vehicleId ? `<button class="btn btn-sm btn-outline-primary" data-liberar="${e.vehicleId}">Liberar vehículo</button>` : ''}</td>
+                <td class="text-end">${e.vehicleId ? `<button class="btn btn-sm btn-outline-danger" data-liberar="${e.vehicleId}">Forzar liberación</button>` : ''}</td>
             </tr>`;
         }).join('');
-        tbody.querySelectorAll('[data-liberar]').forEach(b => b.addEventListener('click', () => AMO.socket.emit('vehiculo:liberar', { vehicleId: b.dataset.liberar })));
+        tbody.querySelectorAll('[data-liberar]').forEach(b => b.addEventListener('click', async () => {
+            if (!AMO.confirmar('¿Forzar la liberación de este vehículo? El envío quedará cancelado.')) return;
+            await AMO.call('vehiculo:forzar_liberar', { vehicleId: b.dataset.liberar });
+        }));
+    }
+
+    // ---------------- Historial de entregas (admin) ----------------
+    function renderHistorial() {
+        const tbody = document.getElementById('tablaHistorial');
+        const items = Object.values(AMO.state.envios).filter(e => ['entregado', 'cancelado'].includes(e.estado)).sort((a, b) => (b.creadoEn || 0) - (a.creadoEn || 0));
+        if (!items.length) { tbody.innerHTML = '<tr><td colspan="7" class="amo-empty">Aún no hay entregas completadas</td></tr>'; return; }
+        tbody.innerHTML = items.map(e => {
+            const cliente = AMO.state.clientes[e.clienteId];
+            return `<tr>
+                <td><b>${AMO.esc(e.id)}</b></td><td>${AMO.esc(cliente?.nombre || e.clienteId)}</td><td>${AMO.esc(e.descripcion)}</td>
+                <td>${e.vehicleId ? AMO.esc(e.vehicleId) : '-'}</td><td><span class="amo-badge ${AMO.badgeEstado(e.estado)}">${AMO.esc(e.estado.replace(/_/g, ' '))}</span></td>
+                <td class="text-muted" style="font-size:.76rem">${AMO.fecha(e.creadoEn || Date.now())}</td>
+                <td class="text-end">${e.legs?.length ? `<button class="btn btn-sm btn-light border" data-ver-ruta="${e.id}"><i class="bi bi-map me-1"></i>Ver ruta</button>` : '<span class="text-muted small">Sin ruta</span>'}</td>
+            </tr>`;
+        }).join('');
+        tbody.querySelectorAll('[data-ver-ruta]').forEach(b => b.addEventListener('click', () => verRutaHistorial(b.dataset.verRuta)));
+    }
+
+    function verRutaHistorial(envioId) {
+        const envio = AMO.state.envios[envioId];
+        if (!envio || !envio.waypoints) return;
+        AMO.modalCustom({
+            titulo: `Ruta del envío ${envio.id}`,
+            size: 'lg',
+            render: (body) => {
+                body.innerHTML = `<div id="mapaHistorial" style="height:360px;border-radius:12px;overflow:hidden"></div>`;
+                const m = L.map('mapaHistorial').setView([envio.waypoints[0].lat, envio.waypoints[0].lng], 12);
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap' }).addTo(m);
+                const color = AMO.colorVehiculo(envio.vehicleId || 'V001');
+                L.polyline(envio.legs, { color, weight: 4, smoothFactor: 0 }).addTo(m);
+                envio.waypoints.forEach((w, i) => L.marker([w.lat, w.lng]).bindPopup(['Inicio', 'Recogida', 'Entrega'][i] || w.label).addTo(m));
+                m.fitBounds(L.latLngBounds(envio.legs.flat()), { padding: [30, 30] });
+                setTimeout(() => m.invalidateSize(), 80);
+            }
+        });
     }
 
     // ---------------- Novedades ----------------
@@ -270,14 +336,41 @@
         if (!esAdmin()) return;
         iniciarMapa();
         pintarTodosLosVehiculos();
-        renderMonitoreo(); renderVehiculos(); renderChoferes(); renderClientes(); renderRutas(); renderEnviosAdmin(); renderNovedades();
+        renderMonitoreo(); renderVehiculos(); renderChoferes(); renderClientes(); renderRutas(); renderEnviosAdmin(); renderHistorial(); renderNovedades();
 
+        const pintarRuta = r => {
+            dynLayers[r.vehicleId]?.remove();
+            dynLayers[r.vehicleId] = L.polyline(r.legs, { color: AMO.colorVehiculo(r.vehicleId), smoothFactor: 0 }).addTo(map);
+        };
+        Object.values(AMO.state.activeDynamicRoutes).forEach(pintarRuta);
+        AMO.socket.on('ruta:dinamica', pintarRuta);
+        AMO.socket.on('vehiculo:liberado', ({ vehicleId }) => {
+            dynLayers[vehicleId]?.remove();
+            delete dynLayers[vehicleId];
+        });
+        AMO.socket.on('envio:eliminado', () => { renderEnviosAdmin(); renderMonitoreo(); });
         AMO.socket.on('telemetry', (v) => { AMO.state.vehicles[v.vehicleId] = v; pintarMarcador(v); renderMonitoreo(); });
         AMO.socket.on('alert', (a) => pushAlert(a.message));
         AMO.socket.on('vehiculo:ficha_creada', (v) => { AMO.state.vehiculosInfo[v.id] = v; renderVehiculos(); });
         AMO.socket.on('vehiculo:ficha_actualizada', (v) => { AMO.state.vehiculosInfo[v.id] = v; renderVehiculos(); });
-        AMO.socket.on('vehiculo:ficha_eliminada', ({ id }) => { delete AMO.state.vehiculosInfo[id]; renderVehiculos(); });
+        AMO.socket.on('vehiculo:ficha_eliminada', ({ id }) => {
+            delete AMO.state.vehiculosInfo[id];
+            delete AMO.state.vehicles[id];
+            markers[id]?.remove();
+            delete markers[id];
+            renderVehiculos();
+            renderMonitoreo();
+        });
         AMO.socket.on('vehiculo:estado', ({ vehicleId, estado, envioId }) => { AMO.state.vehicleStatuses[vehicleId] = { estado, envioId }; renderVehiculos(); renderMonitoreo(); });
+        AMO.socket.on('vehiculo:bloqueado', (bloqueo) => {
+            AMO.state.lockedVehicles[bloqueo.vehicleId] = bloqueo;
+            AMO.state.vehicleStatuses[bloqueo.vehicleId] = { estado: 'reservado', envioId: null };
+            renderVehiculos(); renderMonitoreo();
+        });
+        AMO.socket.on('vehiculo:desbloqueado', ({ vehicleId }) => {
+            delete AMO.state.lockedVehicles[vehicleId];
+            renderVehiculos(); renderMonitoreo();
+        });
         AMO.socket.on('vehiculo:liberado', () => { renderEnviosAdmin(); });
         AMO.socket.on('cliente:creado', (c) => { AMO.state.clientes[c.id] = c; renderClientes(); });
         AMO.socket.on('cliente:actualizado', (c) => { AMO.state.clientes[c.id] = c; renderClientes(); });
@@ -287,7 +380,7 @@
         AMO.socket.on('chofer:eliminado', ({ id }) => { delete AMO.state.choferes[id]; renderChoferes(); });
         AMO.socket.on('ruta:creada', (r) => { AMO.state.rutas[r.id] = r; renderRutas(); });
         AMO.socket.on('envio:creado', (e) => { AMO.state.envios[e.id] = e; renderEnviosAdmin(); renderMonitoreo(); });
-        AMO.socket.on('envio:actualizado', (e) => { AMO.state.envios[e.id] = e; renderEnviosAdmin(); renderMonitoreo(); });
+        AMO.socket.on('envio:actualizado', (e) => { AMO.state.envios[e.id] = e; renderEnviosAdmin(); renderHistorial(); renderMonitoreo(); });
         AMO.socket.on('novedad:nueva', (n) => { AMO.state.novedades.push(n); renderNovedades(); actualizarBadgeNovedades(); pushAlert(`Novedad de ${n.choferNombre}: ${n.descripcion}`); });
         AMO.socket.on('novedad:actualizada', (n) => {
             const i = AMO.state.novedades.findIndex(x => x.id === n.id);
@@ -311,6 +404,7 @@
         if (view === 'clientes') renderClientes();
         if (view === 'rutas') renderRutas();
         if (view === 'envios') renderEnviosAdmin();
+        if (view === 'historial') renderHistorial();
         if (view === 'novedades') renderNovedades();
     });
 })();

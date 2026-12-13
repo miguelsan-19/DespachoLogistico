@@ -5,7 +5,6 @@
 // de azul al seleccionarlas.
 // No hay login real en esta fase: el rol se elige con los botones de arriba.
 
-
 const socket = io();
 
 const statusEl = document.getElementById('connectionStatus');
@@ -17,9 +16,6 @@ const choferes = {};
 const rutas = {};
 const envios = {};
 const lockedVehicles = {}; // vehicleId -> { vehicleId, clienteId, socketId }
-// Estados recibidos desde el servidor
-const vehicleStatuses = {};
-
 let incidentCount = 0;
 
 const VEHICLE_IDS = ['V001', 'V002', 'V003'];
@@ -34,35 +30,23 @@ const panels = {
     chofer: document.getElementById('panel-chofer')
 };
 
-document.getElementById('cerrarSesion').addEventListener('click', async () => {
-    await fetch('/api/logout', { method: 'POST' });
-    location.replace('/login.html');
+roleButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+        roleButtons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        Object.values(panels).forEach((p) => p.classList.add('d-none'));
+        panels[btn.dataset.role].classList.remove('d-none');
+        if (btn.dataset.role === 'admin') {
+            setTimeout(() => map.invalidateSize(), 50);
+        }
+        if (btn.dataset.role === 'cliente') {
+            setTimeout(() => {
+                initClientMap();
+                if (clientMap) clientMap.invalidateSize();
+            }, 80);
+        }
+    });
 });
-socket.on('connect_error', () => {
-    statusEl.textContent = 'Sesión no válida';
-    location.replace('/login.html');
-});
-socket.on('operacion:rechazada', data => alert(data.message));
-function mostrarPanelDeSesion(usuario) {
-    document.getElementById('usuarioSesion').textContent = usuario.nombre + ' · ' + usuario.rol;
-    Object.values(panels).forEach(p => p.classList.add('d-none'));
-    panels[usuario.rol].classList.remove('d-none');
-    if (usuario.rol === 'admin') {
-        panels.admin.classList.add('d-flex');
-        setTimeout(() => map.invalidateSize(), 100);
-    } else {
-        panels.admin.classList.remove('d-flex');
-    }
-    if (usuario.rol === 'cliente') {
-        clienteIdInput.value = usuario.clienteId;
-        clienteIdInput.readOnly = true;
-        setTimeout(() => { initClientMap(); if (clientMap) clientMap.invalidateSize(); }, 100);
-    }
-    if (usuario.rol === 'chofer') {
-        const chofer = document.getElementById('choferIdInput');
-        chofer.dataset.sesionChoferId = usuario.choferId;
-    }
-}
 
 // =======================================================================
 // Navegación por Sidebar de Módulos (Panel Administrador)
@@ -150,6 +134,8 @@ function getStatusBadge(status) {
     if (status === 'hacia_pedido') return '<span class="badge bg-primary">🚗 Hacia el pedido</span>';
     if (status === 'recogiendo_pedido') return '<span class="badge bg-warning text-dark">📦 Recogiendo pedido</span>';
     if (status === 'hacia_origen') return '<span class="badge bg-info text-dark">🚚 Hacia el origen</span>';
+    if (status === 'calculando') return '<span class="badge bg-info text-dark">Calculando ruta</span>';
+    if (status === 'sin_ruta') return '<span class="badge bg-danger">Sin ruta. Selecciona para reintentar</span>';
     if (status === 'entregado') return '<span class="badge bg-success">✓ Entregado</span>';
     if (status === 'en_ruta') return '<span class="badge bg-success">En ruta</span>';
     if (status === 'detenido' || status === 'estacionado') return `<span class="badge bg-secondary">${status}</span>`;
@@ -177,47 +163,50 @@ function getPopupContent(v) {
 }
 
 const markers = {};
-const vehicleTrails = {};
+const frames = {};
 
 function upsertMarker(v) {
-    const color = getVehicleColor(v.vehicleId);
-
-    if (!markers[v.vehicleId]) {
-        markers[v.vehicleId] = L.marker([v.lat, v.lng], {
-            icon: createVehicleIcon(v.vehicleId)
-        }).addTo(map).bindPopup(getPopupContent(v));
-    } else {
-        markers[v.vehicleId].setLatLng([v.lat, v.lng]);
+    const id = v.vehicleId;
+    const target = [v.lat, v.lng];
+    if (!markers[id]) {
+        markers[id] = L.marker(target, { icon: createVehicleIcon(id) }).addTo(map).bindPopup(getPopupContent(v));
     }
-    markers[v.vehicleId].setPopupContent(getPopupContent(v));
-
-    // Trazo de la ruta/historial de ubicaciones de cada vehiculo en su color distintivo
-    if (!vehicleTrails[v.vehicleId]) {
-        vehicleTrails[v.vehicleId] = L.polyline([[v.lat, v.lng]], {
-            color: color,
-            weight: 3,
-            opacity: 0.7,
-            dashArray: '5, 5'
-        }).addTo(map);
-    } else {
-        const latlngs = vehicleTrails[v.vehicleId].getLatLngs();
-        const lastPt = latlngs[latlngs.length - 1];
-        if (lastPt) {
-            const dist = Math.hypot(v.lat - lastPt.lat, v.lng - lastPt.lng);
-            // Si el simulador salta al reiniciar el recorrido, limpiar el trazo previo
-            if (dist > 0.05) {
-                latlngs.length = 0;
-                latlngs.push([v.lat, v.lng]);
-            } else if (dist > 0.0001) {
-                // Solo agregar puntos si el vehiculo se movio
-                latlngs.push([v.lat, v.lng]);
-                if (latlngs.length > 50) latlngs.shift();
-            }
-        } else {
-            latlngs.push([v.lat, v.lng]);
-        }
-        vehicleTrails[v.vehicleId].setLatLngs(latlngs);
+    markers[id].setPopupContent(getPopupContent(v));
+    const marker = markers[id];
+    const prev = marker.sample;
+    marker.sample = v;
+    cancelAnimationFrame(frames[id]);
+    function move(point) {
+        marker.setLatLng(point);
+        clientVehicleMarkers[id]?.setLatLng(point);
     }
+
+    const route = activeDynamicRoutes[id];
+    const points = route?.legs?.[v.leg];
+    if (!points || route.envioId !== v.envioId || prev?.envioId !== v.envioId ||
+        prev.leg !== v.leg || !(v.cursor > prev.cursor)) {
+        move(target);
+        return;
+    }
+
+    // Incluir cada esquina entre las dos muestras UDP.
+    const path = [[prev.lat, prev.lng],
+        ...points.slice(Math.floor(prev.cursor) + 1, Math.ceil(v.cursor)), target];
+    const lengths = [0];
+    for (let i = 1; i < path.length; i++) {
+        lengths.push(lengths[i - 1] + map.distance(path[i - 1], path[i]));
+    }
+    const start = performance.now();
+    let i = 1;
+    function animate(now) {
+        const distance = lengths.at(-1) * Math.max(0, now - start) / 1950;
+        while (i < path.length && lengths[i] <= distance) i++;
+        if (i === path.length) return move(target);
+        const t = (distance - lengths[i - 1]) / (lengths[i] - lengths[i - 1]);
+        move(path[i - 1].map((x, axis) => x + t * (path[i][axis] - x)));
+        frames[id] = requestAnimationFrame(animate);
+    }
+    frames[id] = requestAnimationFrame(animate);
 }
 
 // =======================================================================
@@ -297,21 +286,6 @@ function renderVehicleList() {
     vehicleListEl.innerHTML = '';
     Object.values(vehicles).forEach((v) => {
         const color = getVehicleColor(v.vehicleId);
-        const estado = vehicleStatuses[v.vehicleId]?.estado || 'disponible';
-
-        const nombresEstado = {
-            disponible: 'Disponible',
-            reservado: 'Reservado',
-            en_ruta: 'En ruta',
-            entregado: 'Entregado'
-        };
-
-        const coloresEstado = {
-            disponible: 'bg-success',
-            reservado: 'bg-warning text-dark',
-            en_ruta: 'bg-primary',
-            entregado: 'bg-info text-dark'
-        };
         const li = document.createElement('li');
         li.className = 'list-group-item d-flex justify-content-between align-items-center px-0';
         const isLocked = !!lockedVehicles[v.vehicleId];
@@ -324,17 +298,7 @@ function renderVehicleList() {
                 <strong style="color: ${color};">${v.vehicleId}</strong>
                 ${isLocked ? '<span class="badge bg-danger ms-1" style="font-size:0.68rem;" title="Bloqueado por un cliente">🔒 Bloqueado</span>' : ''}
             </div>
-            <div class="text-end">
-
-    <span class="badge ${coloresEstado[estado]}">
-        ${nombresEstado[estado]}
-    </span>
-
-    <div class="small text-muted mt-1">
-        ${v.speed} km/h
-    </div>
-
-</div>
+            <span class="badge ${badgeClass}">${v.speed} km/h · ${v.status}</span>
         `;
         li.querySelector('div').addEventListener('click', () => {
             if (markers[v.vehicleId]) {
@@ -342,32 +306,6 @@ function renderVehicleList() {
                 markers[v.vehicleId].openPopup();
             }
         });
-        if (estado === 'entregado') {
-
-            const btnLiberar = document.createElement('button');
-
-            btnLiberar.className = 'btn btn-sm btn-success ms-2';
-
-            btnLiberar.textContent = 'Liberar';
-
-            btnLiberar.addEventListener('click', (event) => {
-
-                event.stopPropagation();
-
-                if (confirm(`¿Liberar el vehículo ${v.vehicleId}?`)) {
-
-                    socket.emit('vehiculo:liberar', {
-                        vehicleId: v.vehicleId
-                    });
-
-                }
-
-            });
-
-            li.appendChild(btnLiberar);
-        }
-
-
         vehicleListEl.appendChild(li);
     });
 }
@@ -579,8 +517,8 @@ function calculateDistanceKm(lat1, lon1, lat2, lon2) {
     const dLat = (lat2 - lat1) * Math.PI / 180;
     const dLon = (lon2 - lon1) * Math.PI / 180;
     const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLon / 2) * Math.sin(dLon / 2);
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     return Number((R * c).toFixed(1));
 }
@@ -635,6 +573,7 @@ function initClientMap() {
         attribution: '&copy; OpenStreetMap contributors'
     }).addTo(clientMap);
 
+    Object.values(activeDynamicRoutes).forEach(route => renderDynamicRouteOnMap(route, clientMap, clientRouteLayers));
     clientMap.on('click', (e) => {
         handleClientMapClick(e.latlng.lat, e.latlng.lng);
     });
@@ -755,16 +694,9 @@ function updateNearbyVehicles() {
         const driver = getDriverForVehicle(v.vehicleId);
         const hasDriver = !!driver;
         const lock = lockedVehicles[v.vehicleId];
+        const isLockedByOther = lock && lock.socketId !== socket.id;
+        const isLockedByMe = lock && lock.socketId === socket.id;
 
-        const estado = vehicleStatuses[v.vehicleId]?.estado || 'disponible';
-
-        const isLockedByOther =
-            (lock && lock.socketId !== socket.id) ||
-            estado === 'en_ruta' ||
-            estado === 'entregado';
-
-        const isLockedByMe =
-            lock && lock.socketId === socket.id;
         if (!clientVehicleMarkers[v.vehicleId]) {
             clientVehicleMarkers[v.vehicleId] = L.marker([v.lat, v.lng], {
                 icon: createVehicleIcon(v.vehicleId)
@@ -775,7 +707,7 @@ function updateNearbyVehicles() {
                 toggleVehicleSelection(v.vehicleId);
             });
         } else {
-            clientVehicleMarkers[v.vehicleId].setLatLng([v.lat, v.lng]);
+            clientVehicleMarkers[v.vehicleId].setLatLng(markers[v.vehicleId].getLatLng());
         }
 
         let popupBtnHtml = '';
@@ -851,21 +783,9 @@ function renderNearbyVehiclesUI(vehicleList) {
         const driver = getDriverForVehicle(v.vehicleId);
         const hasDriver = !!driver;
         const lock = lockedVehicles[v.vehicleId];
+        const isLockedByOther = lock && lock.socketId !== socket.id;
+        const isSelected = selectedClientVehicleId === v.vehicleId;
 
-        const estado = vehicleStatuses[v.vehicleId]?.estado || 'disponible';
-
-        const bloqueadoTemporalmente =
-            lock && lock.socketId !== socket.id;
-
-        const ocupadoPorEnvio =
-            estado === 'en_ruta' ||
-            estado === 'entregado';
-
-        const isLockedByOther =
-            bloqueadoTemporalmente || ocupadoPorEnvio;
-
-        const isSelected =
-            selectedClientVehicleId === v.vehicleId && !isLockedByOther;
         const card = document.createElement('div');
         let cardClass = 'client-vehicle-card';
         if (!hasDriver) cardClass += ' disabled-no-driver';
@@ -904,22 +824,9 @@ function renderNearbyVehiclesUI(vehicleList) {
             ${statusText}
         `;
 
-        // Tooltip informativo
-        card.title = isLockedByOther
-            ? ` Unidad ${v.vehicleId} ocupada. Espera su liberación.`
-            : !hasDriver
-                ? 'Vehículo sin conductor asignado.'
-                : `Seleccionar unidad ${v.vehicleId}`;
-
-        // Selección de vehículo
         card.addEventListener('click', () => {
-
-            if (!hasDriver || isLockedByOther) {
-                return;
-            }
-
+            if (!hasDriver) return;
             toggleVehicleSelection(v.vehicleId);
-
         });
 
         container.appendChild(card);
@@ -927,25 +834,14 @@ function renderNearbyVehiclesUI(vehicleList) {
 }
 
 // Bloquear / desmarcar un vehículo en tiempo real vía WebSockets
-window.toggleVehicleSelection = function (vehicleId) {
+window.toggleVehicleSelection = function(vehicleId) {
     const driver = getDriverForVehicle(vehicleId);
     if (!driver) return;
 
     const lock = lockedVehicles[vehicleId];
+    const isLockedByOther = lock && lock.socketId !== socket.id;
+    if (isLockedByOther) return;
 
-    const estado = vehicleStatuses[vehicleId]?.estado || 'disponible';
-
-    const isLockedByOther =
-        (lock && lock.socketId !== socket.id) ||
-        estado === 'en_ruta' ||
-        estado === 'entregado';
-
-    if (isLockedByOther) {
-
-        alert(`La unidad ${vehicleId} está ocupada.`);
-
-        return;
-    }
     // Si ya lo tiene seleccionado: DESMARCAR y DESBLOQUEAR
     if (selectedClientVehicleId === vehicleId) {
         stopVehicleSelectionTimer();
@@ -1010,11 +906,6 @@ function resetClientMap() {
     if (destMarker && clientMap) { clientMap.removeLayer(destMarker); destMarker = null; }
     if (originZoneCircle && clientMap) { clientMap.removeLayer(originZoneCircle); originZoneCircle = null; }
 
-    Object.values(clientVehicleMarkers).forEach((m) => {
-        if (clientMap) clientMap.removeLayer(m);
-    });
-    for (const key in clientVehicleMarkers) delete clientVehicleMarkers[key];
-
     originCoords = null;
     destCoords = null;
 
@@ -1055,14 +946,14 @@ function renderDynamicRouteOnMap(routeData, targetMap, layerMap) {
 
     const group = L.layerGroup();
 
-    // 1. Línea polilínea dinámica conectando: Auto -> Pedido -> Origen
-    const latlngs = waypoints.map(w => [w.lat, w.lng]);
-    const routePolyline = L.polyline(latlngs, {
-        color: color,
-        weight: 4,
-        opacity: 0.85,
-        dashArray: '8, 8'
-    }).addTo(group);
+    if (!routeData.legs) return;
+    L.polyline(routeData.legs, { color, weight: 5, opacity: 0.8, smoothFactor: 0 }).addTo(group);
+    if (targetMap === clientMap && !clientVehicleMarkers[vehicleId]) {
+        clientVehicleMarkers[vehicleId] = L.marker(markers[vehicleId].getLatLng(), {
+            icon: createVehicleIcon(vehicleId)
+        }).addTo(clientMap);
+        clientVehicleMarkers[vehicleId].on('click', () => toggleVehicleSelection(vehicleId));
+    }
 
     // 2. Marcador para "Dónde está el pedido" (waypoints[1])
     if (waypoints[1]) {
@@ -1164,28 +1055,28 @@ function updateDynamicRouteStatusBox(routeData) {
 }
 
 // Seleccionar un pedido (desde "Mis envíos" o al crearlo)
-window.seleccionarPedido = function (envioId) {
+window.seleccionarPedido = function(envioId) {
     if (!envioId || !envios[envioId]) return;
     activeSelectedEnvioId = envioId;
     const envio = envios[envioId];
 
     socket.emit('envio:seleccionar', { envioId });
 
-    if (envio.vehicleId && activeDynamicRoutes[envio.vehicleId]) {
+    if (envio.vehicleId && activeDynamicRoutes[envio.vehicleId]?.envioId === envioId) {
         const rData = activeDynamicRoutes[envio.vehicleId];
         updateDynamicRouteStatusBox(rData);
 
         if (clientMap) {
             renderDynamicRouteOnMap(rData, clientMap, clientRouteLayers);
             if (rData.waypoints && rData.waypoints.length > 0) {
-                const bounds = L.latLngBounds(rData.waypoints.map(w => [w.lat, w.lng]));
+                const bounds = L.latLngBounds(rData.legs.flat().concat(rData.waypoints.map(w => [w.lat, w.lng])));
                 clientMap.fitBounds(bounds, { padding: [25, 25] });
             }
         }
         if (map) {
             renderDynamicRouteOnMap(rData, map, adminRouteLayers);
             if (rData.waypoints && rData.waypoints.length > 0) {
-                const bounds = L.latLngBounds(rData.waypoints.map(w => [w.lat, w.lng]));
+                const bounds = L.latLngBounds(rData.legs.flat().concat(rData.waypoints.map(w => [w.lat, w.lng])));
                 map.fitBounds(bounds, { padding: [40, 40] });
             }
         }
@@ -1365,35 +1256,18 @@ socket.on('connect', () => {
     statusEl.className = 'badge bg-success';
 });
 
-// Actualizar estado de vehículos en tiempo real
-socket.on('vehiculo:estado', (data) => {
-
-    vehicleStatuses[data.vehicleId] = {
-        estado: data.estado,
-        envioId: data.envioId
-    };
-
-    renderVehicleList();
-
-    if (clientMap) {
-        updateNearbyVehicles();
-    }
-});
-
 socket.on('disconnect', () => {
     statusEl.textContent = 'Desconectado';
     statusEl.className = 'badge bg-danger';
 });
 
 socket.on('init', (data) => {
-    mostrarPanelDeSesion(data.usuario);
     Object.assign(vehicles, data.vehicles);
     Object.assign(clientes, data.clientes || {});
     Object.assign(choferes, data.choferes || {});
     Object.assign(rutas, data.rutas || {});
     Object.assign(envios, data.envios || {});
     Object.assign(lockedVehicles, data.lockedVehicles || {});
-    Object.assign(vehicleStatuses, data.vehicleStatuses || {});
     Object.assign(activeDynamicRoutes, data.activeDynamicRoutes || {});
     incidentCount = (data.incidents || []).length;
 
@@ -1402,9 +1276,7 @@ socket.on('init', (data) => {
     // Pintar rutas dinámicas activas si existen
     Object.values(activeDynamicRoutes).forEach((rData) => {
         if (map) renderDynamicRouteOnMap(rData, map, adminRouteLayers);
-        if (clientMap && rData.envioId === activeSelectedEnvioId) {
-            renderDynamicRouteOnMap(rData, clientMap, clientRouteLayers);
-        }
+        if (clientMap) renderDynamicRouteOnMap(rData, clientMap, clientRouteLayers);
     });
 
     renderVehicleList();
@@ -1415,12 +1287,6 @@ socket.on('init', (data) => {
     renderEnviosAdmin();
     renderEnviosCliente();
     renderChoferInfo();
-    if (data.usuario.rol === 'chofer') {
-        const chofer = document.getElementById('choferIdInput');
-        chofer.value = data.usuario.choferId;
-        chofer.disabled = true;
-        renderChoferInfo();
-    }
 });
 
 socket.on('vehiculo:bloqueado', (data) => {
@@ -1461,8 +1327,6 @@ socket.on('vehiculo:desbloqueado', (data) => {
 });
 
 socket.on('vehiculo:bloqueo_rechazado', (data) => {
-    console.error('BLOQUEO RECHAZADO:', data);
-    alert(data.message);
     if (selectedClientVehicleId === data.vehicleId) {
         stopVehicleSelectionTimer();
         selectedClientVehicleId = null;
@@ -1474,13 +1338,8 @@ socket.on('vehiculo:bloqueo_rechazado', (data) => {
             badge.className = 'badge bg-secondary';
             badge.textContent = 'Ninguno seleccionado';
         }
-
     }
-    if (clientMap) {
-        updateNearbyVehicles();
-    }
-
-    renderVehicleList();
+    if (originCoords && clientMap) updateNearbyVehicles();
 });
 
 socket.on('vehiculo:tiempo_agotado', (data) => {
@@ -1507,7 +1366,7 @@ socket.on('telemetry', (v) => {
     renderChoferInfo();
 
     // Actualizar estado de ruta dinámica si este vehículo tiene una
-    if (activeDynamicRoutes[v.vehicleId]) {
+    if (v.envioId && activeDynamicRoutes[v.vehicleId]?.envioId === v.envioId) {
         activeDynamicRoutes[v.vehicleId].status = v.status;
         if (activeSelectedEnvioId === activeDynamicRoutes[v.vehicleId].envioId) {
             updateDynamicRouteStatusBox(activeDynamicRoutes[v.vehicleId]);
@@ -1521,22 +1380,21 @@ socket.on('telemetry', (v) => {
 
 socket.on('ruta:dinamica', (routeData) => {
     activeDynamicRoutes[routeData.vehicleId] = routeData;
-    // El administrador visualiza todas las rutas
-    if (map) {
-        renderDynamicRouteOnMap(routeData, map, adminRouteLayers);
+    if (routeData.envioId) {
+        activeSelectedEnvioId = routeData.envioId;
     }
 
-    // El cliente visualiza únicamente la ruta de su pedido seleccionado
-    if (clientMap && activeSelectedEnvioId === routeData.envioId) {
+    if (map) renderDynamicRouteOnMap(routeData, map, adminRouteLayers);
+    if (clientMap) {
+        renderDynamicRouteOnMap(routeData, clientMap, clientRouteLayers);
+        if (envios[routeData.envioId]?.clienteId === (clienteIdInput.value.trim() || 'C1')) {
+            clientMap.fitBounds(routeData.legs.flat().concat(routeData.waypoints.map(w => [w.lat, w.lng])),
+                { padding: [30, 30], maxZoom: 17 });
+        }
+    }
 
-        renderDynamicRouteOnMap(
-            routeData,
-            clientMap,
-            clientRouteLayers
-        );
-
-        updateDynamicRouteStatusBox(routeData);
-    } renderEnviosCliente();
+    updateDynamicRouteStatusBox(routeData);
+    renderEnviosCliente();
     renderEnviosAdmin();
 });
 
@@ -1545,7 +1403,7 @@ socket.on('envio:actualizado', (e) => {
     renderEnviosAdmin();
     renderEnviosCliente();
 
-    if (e.vehicleId && activeDynamicRoutes[e.vehicleId]) {
+    if (e.vehicleId && activeDynamicRoutes[e.vehicleId]?.envioId === e.id) {
         activeDynamicRoutes[e.vehicleId].status = e.estado;
         if (activeSelectedEnvioId === e.id) {
             updateDynamicRouteStatusBox(activeDynamicRoutes[e.vehicleId]);

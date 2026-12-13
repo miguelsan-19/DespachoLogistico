@@ -5,10 +5,12 @@ node_modules/
 # Variables de entorno (si luego agregan credenciales de BD, API keys, etc.)
 .env
 .env.local
+.mongo-data/
 
 # Logs
 *.log
 npm-debug.log*
+backend/logs/
 
 # Sistema operativo
 .DS_Store

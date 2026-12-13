@@ -112,6 +112,23 @@ AMO.modalForm = ({ titulo, campos, valores = {}, textoOk = 'Guardar', onSubmit }
 
 AMO.confirmar = (mensaje) => window.confirm(mensaje);
 
+// ---------------- Modal genérico (no-formulario): para mostrar mapas, detalle, etc. ----------------
+AMO.modalCustom = ({ titulo, render, size }) => {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'amo-modal-backdrop';
+    backdrop.innerHTML = `
+        <div class="amo-modal" style="${size === 'lg' ? 'max-width:640px' : ''}">
+            <div class="amo-modal-head"><h3>${AMO.esc(titulo)}</h3><button type="button" class="btn-close ms-auto" data-cerrar></button></div>
+            <div class="amo-modal-body" data-body></div>
+        </div>`;
+    document.body.appendChild(backdrop);
+    const cerrar = () => backdrop.remove();
+    backdrop.querySelectorAll('[data-cerrar]').forEach(b => b.addEventListener('click', cerrar));
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) cerrar(); });
+    render(backdrop.querySelector('[data-body]'), cerrar);
+    return { cerrar };
+};
+
 // ---------------- Registro de hooks (admin.js / portal.js se enganchan aquí) ----------------
 AMO._initHandlers = [];
 AMO._vistaHandlers = [];
@@ -152,7 +169,8 @@ const MENUS = {
         { view: 'choferes', label: 'Choferes', icon: 'bi-person-badge' },
         { view: 'clientes', label: 'Clientes', icon: 'bi-building' },
         { view: 'rutas', label: 'Rutas', icon: 'bi-signpost-2' },
-        { view: 'envios', label: 'Envíos', icon: 'bi-box-seam' },
+        { view: 'envios', label: 'Envíos activos', icon: 'bi-box-seam' },
+        { view: 'historial', label: 'Historial', icon: 'bi-clock-history' },
         { view: 'novedades', label: 'Novedades', icon: 'bi-megaphone', badge: 'novedades' }
     ],
     cliente: [
@@ -164,14 +182,14 @@ const MENUS = {
 };
 const TITULOS = {
     monitoreo: 'Monitoreo en vivo', vehiculos: 'Vehículos', choferes: 'Choferes', clientes: 'Clientes',
-    rutas: 'Rutas planificadas', envios: 'Envíos', novedades: 'Novedades e incidencias',
+    rutas: 'Rutas planificadas', envios: 'Envíos activos', historial: 'Historial de entregas', novedades: 'Novedades e incidencias',
     'nuevo-envio': 'Solicitar un envío', jornada: 'Mi jornada'
 };
 
 function irAVista(view) {
     document.querySelectorAll('.amo-section').forEach(s => s.classList.toggle('active', s.dataset.view === view));
     document.querySelectorAll('.amo-nav-link').forEach(a => a.classList.toggle('active', a.dataset.view === view));
-    document.getElementById('topTitle').textContent = TITULOS[view] || 'AMO';
+    document.getElementById('topTitle').textContent = TITULOS[view] || 'Despacho Logístico';
     document.getElementById('topSub').textContent = { admin: 'Panel de administración', cliente: 'Portal del cliente', chofer: 'Portal del chofer' }[AMO.state.usuario.rol] || '';
     AMO._vistaHandlers.forEach(fn => fn(view));
 }
@@ -236,6 +254,22 @@ function iniciarAMO(usuario) {
     AMO.socket.on('connect_error', () => { connEl.className = 'amo-conn bad'; connEl.innerHTML = '<span class="dot"></span><span>Sin conexión</span>'; });
     AMO.socket.on('operacion:rechazada', (d) => AMO.toast({ titulo: 'Acción no permitida', mensaje: d.message, nivel: 'peligro' }));
 
+    AMO.socket.on('disconnect', reason => {
+        if (reason === 'io server disconnect') window.location.replace('/login.html');
+    });
+    AMO.socket.on('envio:creado', e => { AMO.state.envios[e.id] = e; });
+    AMO.socket.on('envio:actualizado', e => {
+        AMO.state.envios[e.id] = e;
+        const ruta = AMO.state.activeDynamicRoutes[e.vehicleId];
+        if (ruta?.envioId === e.id) ruta.status = e.estado;
+    });
+    AMO.socket.on('envio:eliminado', e => { delete AMO.state.envios[e.id]; });
+    AMO.socket.on('ruta:dinamica', r => { AMO.state.activeDynamicRoutes[r.vehicleId] = r; });
+    AMO.socket.on('vehiculo:estado', v => { AMO.state.vehicleStatuses[v.vehicleId] = v; });
+    AMO.socket.on('vehiculo:liberado', v => { delete AMO.state.activeDynamicRoutes[v.vehicleId]; });
+    AMO.socket.on('chofer:creado', c => { AMO.state.choferes[c.id] = c; });
+    AMO.socket.on('chofer:actualizado', c => { AMO.state.choferes[c.id] = c; });
+    AMO.socket.on('chofer:eliminado', c => { delete AMO.state.choferes[c.id]; });
     AMO.socket.on('init', (data) => {
         Object.assign(AMO.state, data);
         AMO.state.novedades = data.novedades || [];
@@ -271,18 +305,76 @@ function iniciarAMO(usuario) {
     });
 
     document.getElementById('cerrarSesion').addEventListener('click', async () => {
-        await fetch('/api/logout', { method: 'POST' });
-        window.location.href = '/login.html';
+        try {
+            const respuesta = await fetch('/api/logout', { method: 'POST' });
+            if (!respuesta.ok) throw new Error('No se pudo cerrar la sesión.');
+            AMO.socket.disconnect();
+            window.location.replace('/login.html');
+        } catch (error) {
+            console.error('Error al cerrar sesión:', error);
+            AMO.toast({ titulo: 'Error', mensaje: error.message, nivel: 'peligro' });
+        }
     });
 }
-
 (async function arrancar() {
     try {
         const res = await fetch('/api/me');
-        if (!res.ok) { window.location.href = '/login.html'; return; }
+
+        if (res.status === 401) {
+            window.location.href = '/login.html';
+            return;
+        }
+
+        if (!res.ok) {
+            throw new Error(`Error al verificar sesión: ${res.status}`);
+        }
+
         const { usuario } = await res.json();
+
+        console.log('Usuario autenticado:', usuario.username, usuario.rol);
+
         iniciarAMO(usuario);
+
     } catch (e) {
-        window.location.href = '/login.html';
+        console.error('Error al iniciar dashboard:', e);
     }
 })();
+
+AMO.moverMarcador = function (marker, v) {
+    const target = [v.lat, v.lng];
+    const prev = marker.sample;
+    if (prev?.lastUpdate === v.lastUpdate && prev?.envioId === v.envioId) return;
+    marker.sample = v;
+    cancelAnimationFrame(marker.animationFrame);
+    function move(point) {
+        marker.setLatLng(point);
+
+    }
+
+    const route = AMO.state.activeDynamicRoutes[v.vehicleId];
+    const points = route?.legs?.[v.leg];
+    if (!points || route.envioId !== v.envioId || prev?.envioId !== v.envioId ||
+        prev.leg !== v.leg || !(v.cursor > prev.cursor)) {
+        move(target);
+        return;
+    }
+
+    // Incluir cada esquina entre las dos muestras UDP.
+    const path = [[prev.lat, prev.lng],
+        ...points.slice(Math.floor(prev.cursor) + 1, Math.ceil(v.cursor)), target];
+    const lengths = [0];
+    for (let i = 1; i < path.length; i++) {
+        lengths.push(lengths[i - 1] + L.latLng(path[i - 1]).distanceTo(path[i]));
+    }
+    const start = performance.now();
+    let i = 1;
+    function animate(now) {
+        const distance = lengths.at(-1) * Math.max(0, now - start) / 1950;
+        while (i < path.length && lengths[i] <= distance) i++;
+        if (i === path.length) return move(target);
+        const t = (distance - lengths[i - 1]) / (lengths[i] - lengths[i - 1]);
+        move(path[i - 1].map((x, axis) => x + t * (path[i][axis] - x)));
+        marker.animationFrame = requestAnimationFrame(animate);
+    }
+    marker.animationFrame = requestAnimationFrame(animate);
+};
