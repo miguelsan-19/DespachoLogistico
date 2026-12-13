@@ -50,3 +50,31 @@ Se adaptó el ejemplo de reservas del laboratorio a la gestión de envíos del p
 - Se implementaron el registro, el inicio de sesión y la recuperación de contraseña. Las contraseñas se protegen con bcrypt y los tokens JWT permiten validar el acceso a las rutas protegidas.
 - Se implementó el CRUD de envíos en `/api/envios`. Cada cliente puede crear y consultar sus propios envíos, así como editar o eliminar los que estén pendientes o sin ruta.
 - Se integró MongoDB mediante Mongoose para guardar las cuentas, los perfiles de cada rol, los vehículos, las rutas, los envíos, las incidencias y las notificaciones.
+
+## Laboratorio 4 — Logs
+
+Se integraron al proyecto los logs del laboratorio, con Winston, winston-daily-rotate-file y Morgan.
+
+Los mensajes se muestran en la consola y se guardan en `backend/logs/`, carpeta que no se sube a Git:
+
+- `application-AAAA-MM-DD.log`: registro diario. Rota al llegar a 20 MB, comprime los archivos antiguos y los conserva 10 días.
+- `error.log`: solo los errores.
+
+Se registran:
+
+- Las peticiones HTTP, sin los parámetros de la URL.
+- Las rutas no encontradas (404), los accesos no autorizados (401) y los errores del servidor.
+- El registro de cuentas, el inicio y cierre de sesión y la recuperación de contraseña.
+- La creación, edición y eliminación de envíos.
+- Los eventos del gateway UDP y de Socket.io. La telemetría normal no se registra.
+
+Las contraseñas, los tokens y los códigos de recuperación no se guardan en los archivos de log. El código de recuperación se muestra únicamente en la consola del backend.
+
+Para ver cuántas entradas hay de cada nivel en el log más reciente:
+
+```bash
+cd backend
+npm run logs
+```
+
+El mismo resumen está disponible en `GET /api/logs/resumen`, solo para el administrador. Con la sesión de administrador iniciada, abre http://localhost:3000/api/logs/resumen.

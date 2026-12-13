@@ -316,6 +316,7 @@ function tieneChofer(id) {
 const crearEnvio = instalarEnvios(app, {
     envios, reservar, liberar, publicar, despachar: iniciarRutaDinamica, notificar, tieneChofer
 });
+app.use('/api/logs', require('./routes/logs'));
 // Ninguna ruta anterior respondió.
 app.use((req, res) => {
     logger.warn(`Ruta no encontrada: ${req.method} ${req.originalUrl.split('?')[0]}`);

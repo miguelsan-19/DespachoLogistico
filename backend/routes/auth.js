@@ -91,7 +91,11 @@ function instalarAuth(app, io, registrarCliente) {
 
     const proteger = pagina => manejar(async (req, res, next) => {
         const sesion = await autenticar(req);
-        if (!sesion) return pagina ? res.redirect('/login.html') : res.status(401).json({ error: 'Inicia sesión.' });
+        if (!sesion) {
+            if (pagina) return res.redirect('/login.html');
+            logger.warn(`[Auth] 401 Acceso no autorizado: ${req.method} ${req.originalUrl.split('?')[0]} desde ${req.ip}`);
+            return res.status(401).json({ error: 'Acceso no autorizado. Inicia sesión.' });
+        }
         req.usuario = sesion.usuario;
         req.version = sesion.version;
         next();
@@ -109,7 +113,10 @@ function instalarAuth(app, io, registrarCliente) {
     io.use(async (socket, next) => {
         try {
             const sesion = await autenticar(socket.request, socket.handshake.auth?.token);
-            if (!sesion) return next(Error('Inicia sesión.'));
+            if (!sesion) {
+                logger.warn(`[Auth] Acceso no autorizado por Socket.io desde ${socket.handshake.address}`);
+                return next(Error('Inicia sesión.'));
+            }
             socket.data.usuario = sesion.usuario;
             const timer = setTimeout(() => socket.disconnect(true), sesion.exp * 1000 - Date.now());
             socket.once('disconnect', () => clearTimeout(timer));
