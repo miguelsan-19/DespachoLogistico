@@ -10,7 +10,18 @@ const express = require('express');
 const http = require('http');
 const path = require('path');
 const socketIO = require('socket.io');
-const session = require('express-session');
+const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const mongoose = require('mongoose');
+const config = path.join(__dirname, '.env');
+if (fs.existsSync(config)) process.loadEnvFile(config);
+const Usuario = require('./models/Usuario');
+const Envio = require('./models/Envio');
+const { perfiles, migrarPerfiles } = require('./models/Perfiles');
+const { Vehiculo, Ruta, Incidencia, Notificacion } = require('./models/Operacion');
+const { instalarAuth } = require('./routes/auth');
+const instalarEnvios = require('./routes/envios');
+const { streetRoute, routeCommand } = require('./routing');
 const dgram = require('dgram'); // Módulo nativo de Node.js para sockets UDP
 
 const app = express();
@@ -18,111 +29,78 @@ const server = http.createServer(app);
 const io = socketIO(server);
 
 // ---------------------------------------------------------------------
-// LOGIN (datos quemados, sin JWT ni base de datos: sesiones en memoria)
-// ---------------------------------------------------------------------
-let nextUsuarioId = 1;
-const usuarios = []; // { id, username, password, rol, nombre, activo, clienteId?, choferId? }
-function crearCuenta({ username, password, rol, nombre, clienteId, choferId }) {
-    const cuenta = {
-        id: `U${nextUsuarioId++}`,
-        username,
-        password,
-        rol,
-        nombre,
-        activo: true,
-        clienteId: clienteId || null,
-        choferId: choferId || null
-    };
-    usuarios.push(cuenta);
-    return cuenta;
-}
-function publicoUsuario(u) {
-    const { password, ...resto } = u;
-    return resto;
-}
-
-const sesiones = session({
-    secret: process.env.SESSION_SECRET || 'clave-demostracion-academica-cambiar',
-    resave: false,
-    saveUninitialized: false,
-    cookie: { httpOnly: true, sameSite: 'lax', maxAge: 8 * 60 * 60 * 1000 }
-});
 app.use(express.json());
-app.use(sesiones);
-app.post('/api/login', (req, res) => {
-    const { username, password } = req.body || {};
-    const cuenta = usuarios.find(c => c.username === username && c.password === password);
-    if (!cuenta) return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
-    if (cuenta.activo === false) return res.status(403).json({ error: 'Esta cuenta está desactivada. Contacta al administrador.' });
-    req.session.regenerate(err => {
-        if (err) return res.status(500).json({ error: 'No se pudo iniciar sesión.' });
-        req.session.usuario = publicoUsuario(cuenta);
-        req.session.save(error => error ? res.status(500).json({ error: 'No se guardó la sesión.' }) : res.json({ usuario: req.session.usuario }));
-    });
+instalarAuth(app, io, cuenta => {
+    clientes[cuenta.id] = { id: cuenta.id, nombre: cuenta.nombre, telefono: '', empresa: '' };
+    io.to('rol:admin').emit('cliente:creado', clientes[cuenta.id]);
 });
-app.get('/api/me', (req, res) => {
-    if (!req.session.usuario) return res.status(401).json({ error: 'Inicia sesión.' });
-    res.json({ usuario: req.session.usuario });
-});
-app.post('/api/logout', (req, res) => {
-    const sessionId = req.sessionID;
-    req.session.destroy(err => {
-        if (err) return res.status(500).json({ error: 'No se pudo cerrar sesión.' });
-        res.clearCookie('connect.sid');
-        for (const s of io.sockets.sockets.values()) {
-            if (s.request.sessionID === sessionId) s.disconnect(true);
-        }
-        res.json({ ok: true });
-    });
-});
-app.get('/', (req, res) => res.redirect(req.session.usuario ? '/dashboard' : '/login.html'));
-app.get('/dashboard', (req, res) => {
-    if (!req.session.usuario) return res.redirect('/login.html');
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
-app.use((req, res, next) => {
-    if (req.path === '/index.html') return res.redirect('/dashboard');
-    next();
-});
+app.get(['/', '/index.html'], (req, res) => res.redirect('/dashboard'));
+app.get('/dashboard', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('/config-demo', (req, res) => res.json({ demo: process.env.DEMO === 'true' }));
 app.use(express.static(path.join(__dirname, 'public'), { index: false }));
-io.engine.use(sesiones);
-io.use((socket, next) => socket.request.session?.usuario ? next() : next(new Error('Inicia sesión para conectarte.')));
 
-// ---------------------------------------------------------------------
 // Estado en memoria de los vehículos y módulos
 // ---------------------------------------------------------------------
 const vehicles = {}; // telemetría en vivo: vehicleId -> { lat, lng, speed, status, envioId, lastUpdate }
 
 // Información administrable del vehículo (ficha técnica, no telemetría)
 const vehiculosInfo = {}; // vehicleId -> { id, placa, marca, modelo, tipo, capacidadKg, baseLat, baseLng }
-function seedVehiculo(id, datos) {
+function cargarVehiculo({ id, ...datos }) {
     vehiculosInfo[id] = { id, ...datos };
     vehicles[id] = { vehicleId: id, lat: datos.baseLat, lng: datos.baseLng, speed: 0, status: 'detenido', lastUpdate: Date.now() };
 }
-seedVehiculo('V001', { placa: 'PBA-1234', marca: 'Chevrolet', modelo: 'NHR', tipo: 'Camioneta', capacidadKg: 1200, baseLat: -0.2295, baseLng: -78.5243 });
-seedVehiculo('V002', { placa: 'PCD-5678', marca: 'Hino', modelo: '300', tipo: 'Furgoneta', capacidadKg: 2500, baseLat: -0.1807, baseLng: -78.4678 });
-seedVehiculo('V003', { placa: 'PEF-9012', marca: 'Kia', modelo: 'K2700', tipo: 'Camión', capacidadKg: 3000, baseLat: -0.3000, baseLng: -78.4600 });
+const bases = [
+    { id: 'V001', placa: 'PBA-1234', marca: 'Chevrolet', modelo: 'NHR', tipo: 'Camioneta', capacidadKg: 1200, baseLat: -0.2295, baseLng: -78.5243 },
+    { id: 'V002', placa: 'PCD-5678', marca: 'Hino', modelo: '300', tipo: 'Furgoneta', capacidadKg: 2500, baseLat: -0.1807, baseLng: -78.4678 },
+    { id: 'V003', placa: 'PEF-9012', marca: 'Kia', modelo: 'K2700', tipo: 'Camión', capacidadKg: 3000, baseLat: -0.3000, baseLng: -78.4600 }
+];
 let nextVehiculoId = 4;
 
 const novedades = []; // Lista de novedades/incidencias reportadas por choferes
 
-// Datos iniciales para que el sistema esté listo para evaluar sin configuración manual previa:
-const clientes = {
-    'C1': { id: 'C1', nombre: 'Juan Pérez (Cliente)', telefono: '0991234567', empresa: 'Distribuidora Andina S.A.' },
-};
-
-const choferes = {
-    'CH1': { id: 'CH1', nombre: 'Carlos Mendoza', cedula: '1712345678', telefono: '0981111111', vehicleId: 'V001' },
-    'CH2': { id: 'CH2', nombre: 'María López', cedula: '1723456789', telefono: '0982222222', vehicleId: 'V002' },
-    'CH3': { id: 'CH3', nombre: 'Pedro Gómez', cedula: '1734567890', telefono: '0983333333', vehicleId: 'V003' }
-};
-
-// Cuentas de acceso "quemadas" (demo) - admin + una por cada chofer/cliente semilla
-crearCuenta({ username: 'admin', password: 'admin123', rol: 'admin', nombre: 'Administrador AMO' });
-crearCuenta({ username: 'juan', password: '1234', rol: 'cliente', nombre: 'Juan Pérez', clienteId: 'C1' });
-crearCuenta({ username: 'carlos', password: '1234', rol: 'chofer', nombre: 'Carlos Mendoza', choferId: 'CH1' });
-crearCuenta({ username: 'maria', password: '1234', rol: 'chofer', nombre: 'María López', choferId: 'CH2' });
-crearCuenta({ username: 'pedro', password: '1234', rol: 'chofer', nombre: 'Pedro Gómez', choferId: 'CH3' });
+const clientes = {};
+const choferes = {};
+async function cargarDatos() {
+    await Promise.all([Usuario, Envio, Vehiculo, Ruta, Incidencia, Notificacion].map(m => m.init()));
+    await migrarPerfiles(Usuario);
+    const flotaInicial = !await Vehiculo.exists({}) &&
+        (!await Usuario.exists({ demo: true }) || await perfiles.chofer.exists({ vehicleId: { $type: 'string' } }));
+    if (flotaInicial) await Vehiculo.insertMany(bases);
+    for (const ficha of await Vehiculo.find({}, '-_id').lean()) {
+        cargarVehiculo(ficha);
+        if (/^V\d+$/.test(ficha.id)) nextVehiculoId = Math.max(nextVehiculoId, Number(ficha.id.slice(1)) + 1);
+    }
+    if (process.env.DEMO === 'true' && !await Usuario.exists({ demo: true })) {
+        const demos = [
+            ['A1', 'admin', 'Administrador NAM', 'admin'],
+            ['C1', 'juan', 'Juan Pérez', 'cliente'],
+            ['CH1', 'carlos', 'Carlos Mendoza', 'chofer', 'V001'],
+            ['CH2', 'maria', 'María López', 'chofer', 'V002'],
+            ['CH3', 'pedro', 'Pedro Gómez', 'chofer', 'V003']
+        ];
+        for (const [_id, username, nombre, rol, vehicleId] of demos) {
+            if (!await Usuario.exists({ _id })) {
+                await Usuario.registrar({ _id, nombre, rol, vehicleId, demo: true }, username, rol === 'admin' ? 'admin123' : '1234');
+            }
+        }
+    }
+    const filtro = process.env.DEMO === 'true' ? {} : { demo: { $ne: true } };
+    const ids = await Usuario.distinct('_id', filtro);
+    for (const [rol, lista] of [['cliente', clientes], ['chofer', choferes]]) {
+        const fichas = await perfiles[rol].find({ usuarioId: { $in: ids } }, '-_id').lean();
+        for (const { usuarioId, ...perfil } of fichas) lista[usuarioId] = { id: usuarioId, ...perfil };
+    }
+    for (const ruta of await Ruta.find({}, '-_id').lean()) {
+        rutas[ruta.id] = ruta;
+        if (/^R\d+$/.test(ruta.id)) nextRutaId = Math.max(nextRutaId, Number(ruta.id.slice(1)) + 1);
+    }
+    for (const n of await Incidencia.find({}, '-_id').sort({ timestamp: 1 }).lean()) novedades.push(n);
+    for (const n of await Notificacion.find({}, '-_id').sort({ timestamp: 1 }).lean()) notificaciones.push(n);
+    // Tras un reinicio se puede volver a despachar un viaje interrumpido.
+    await Envio.updateMany({ estado: { $in: ['calculando','hacia_pedido','recogiendo_pedido','hacia_origen'] } },
+        { $set: { estado: 'pendiente', vehicleId: null }, $unset: { legs: 1, waypoints: 1 } });
+    for (const e of await Envio.find({}, '-_id').lean()) envios[e.id] = e;
+}
 
 const rutas = {};          // rutaId -> { id, nombre, origen, destino, vehicleId, choferId, estado }
 const envios = {};         // envioId -> { id, clienteId, descripcion, origen, destino, origenCoords, pedidoCoords, vehicleId, estado }
@@ -134,21 +112,18 @@ const vehicleAssignments = {}; // Permanecen ocupados hasta que el administrador
 // Estado visible de cada vehículo
 const vehicleStatuses = {};
 
-let nextClienteId = 2;
-let nextChoferId = 4;
 let nextRutaId = 1;
-let nextEnvioId = 1;
-let nextNovedadId = 1;
+
 
 // ---------------------------------------------------------------------
 // NOTIFICACIONES (tiempo real + historial)
 // ---------------------------------------------------------------------
 const notificaciones = []; // historial completo: { id, para: 'rol:admin'|'cliente:C1'|'chofer:CH1', tipo, nivel, titulo, mensaje, data, leida, timestamp }
-let nextNotifId = 1;
 
-function notificar({ para, tipo, nivel, titulo, mensaje, data }) {
+
+async function notificar({ para, tipo, nivel, titulo, mensaje, data }) {
     const n = {
-        id: `N${nextNotifId++}`,
+        id: `N${randomUUID()}`,
         para,
         tipo,
         nivel: nivel || 'info', // info | exito | advertencia | peligro
@@ -158,6 +133,12 @@ function notificar({ para, tipo, nivel, titulo, mensaje, data }) {
         leida: false,
         timestamp: Date.now()
     };
+    try {
+        await Notificacion.create(n);
+    } catch (err) {
+        console.error('No se pudo guardar el aviso', err.message);
+        return;
+    }
     notificaciones.push(n);
     io.to(para).emit('notificacion', n);
     return n;
@@ -166,13 +147,13 @@ function notificar({ para, tipo, nivel, titulo, mensaje, data }) {
 // ---------------------------------------------------------------------
 // GATEWAY UDP (Lab 1: Sockets Datagrama crudos)
 // ---------------------------------------------------------------------
-const UDP_PORT = 41234;             // Puerto donde este backend escucha telemetría
-const SIMULATOR_UDP_PORT = 41235;    // Puerto donde el simulador escucha comandos
+const UDP_PORT = Number(process.env.GATEWAY_PORT || 41234);             // Puerto donde este backend escucha telemetría
+const SIMULATOR_UDP_PORT = Number(process.env.SIMULATOR_PORT || 41235);    // Puerto donde el simulador escucha comandos
 const SIMULATOR_HOST = process.env.SIMULATOR_HOST || 'localhost';
 
 const udpServer = dgram.createSocket('udp4');
 
-udpServer.on('message', (msg, rinfo) => {
+udpServer.on('message', async (msg, rinfo) => {
     let payload;
     try {
         payload = JSON.parse(msg.toString());
@@ -181,13 +162,22 @@ udpServer.on('message', (msg, rinfo) => {
         return;
     }
 
-    const { vehicleId, lat, lng, speed, timestamp, status, envioId } = payload;
+    if (payload?.type === 'sync_fleet') {
+        const flota = Object.values(vehiculosInfo).map(({ id, baseLat, baseLng }) => [id, baseLat, baseLng]);
+        const respuesta = Buffer.from(JSON.stringify({ type: 'fleet_info', flota }));
+        udpServer.send(respuesta, SIMULATOR_UDP_PORT, SIMULATOR_HOST);
+        return;
+    }
+    const { vehicleId, lat, lng, speed, timestamp, status, envioId } = payload || {};
     if (!vehicleId || typeof lat !== 'number' || typeof lng !== 'number') {
         console.warn('[UDP] Payload de telemetría incompleto, se descarta:', payload);
         return;
     }
 
+    if (!Object.hasOwn(vehicles, vehicleId)) return;
+    if (envioId && (vehicleAssignments[vehicleId] !== envioId || activeDynamicRoutes[vehicleId]?.envioId !== envioId)) return;
     vehicles[vehicleId] = {
+        leg: payload.leg, cursor: payload.cursor,
         vehicleId,
         lat,
         lng,
@@ -198,16 +188,16 @@ udpServer.on('message', (msg, rinfo) => {
     };
 
     // Sincronizar estado en tiempo real del pedido asignado
-    if (envioId && envios[envioId]) {
+    if (envioId && envios[envioId] && ['hacia_pedido','recogiendo_pedido','hacia_origen','entregado'].includes(status)) {
         if (envios[envioId].estado !== status) {
             envios[envioId].estado = status;
-            io.emit('envio:actualizado', envios[envioId]);
+            actualizarEnvio(envios[envioId]);
             if (status === 'entregado') {
 
                 const envio = envios[envioId];
 
                 // Notificar al cliente que su pedido llegó.
-                notificar({
+                await notificar({
                     para: `cliente:${envio.clienteId}`,
                     tipo: 'envio',
                     nivel: 'exito',
@@ -259,7 +249,7 @@ udpServer.on('message', (msg, rinfo) => {
         }
     }
 
-    if (activeDynamicRoutes[vehicleId]) {
+    if (envioId && activeDynamicRoutes[vehicleId]) {
         activeDynamicRoutes[vehicleId].status = status;
     }
 
@@ -281,18 +271,68 @@ udpServer.on('error', (err) => {
     console.error('[UDP] Error en el gateway:', err);
 });
 
-udpServer.bind(UDP_PORT, () => {
-    console.log(`Gateway UDP escuchando telemetría en el puerto ${UDP_PORT}`);
+function publicar(evento, envio, datos = envio) {
+    let canal = io.to('rol:admin').to('cliente:' + envio.clienteId);
+    const chofer = envio.vehicleId && Object.values(choferes).find(c => c.vehicleId === envio.vehicleId);
+    if (chofer) canal = canal.to('chofer:' + chofer.id);
+    canal.emit(evento, datos);
+}
+
+function actualizarEnvio(envio) {
+    Envio.updateOne({ id: envio.id }, { $set: { estado: envio.estado, vehicleId: envio.vehicleId } })
+        .catch(err => console.error('No se guardó el estado', err.message));
+    publicar('envio:actualizado', envio);
+}
+
+function liberar(vehicleId, envioId) {
+    if (vehicleAssignments[vehicleId] !== envioId) return;
+    delete vehicleAssignments[vehicleId];
+    delete activeDynamicRoutes[vehicleId];
+    actualizarEstadoVehiculo(vehicleId);
+    io.emit('vehiculo:liberado', { vehicleId, envioId });
+}
+
+function reservar(vehicleId, envioId, usuario, socketId) {
+    const lock = lockedVehicles[vehicleId];
+    if (!lock || lock.socketId !== socketId || io.sockets.sockets.get(socketId)?.data.usuario.id !== usuario.id ||
+        vehicleAssignments[vehicleId] || !Object.values(choferes).some(c => c.vehicleId === vehicleId)) {
+        throw Object.assign(Error('Selecciona un vehículo disponible antes de confirmar.'), { status: 409 });
+    }
+    vehicleAssignments[vehicleId] = envioId;
+    clearTimeout(lockTimeouts[vehicleId]);
+    delete lockTimeouts[vehicleId];
+    delete lockedVehicles[vehicleId];
+    io.emit('vehiculo:desbloqueado', { vehicleId });
+    actualizarEstadoVehiculo(vehicleId);
+}
+
+function tieneChofer(id) {
+    return Object.hasOwn(vehicles, id) && Object.values(choferes).some(c => c.vehicleId === id);
+}
+
+const crearEnvio = instalarEnvios(app, {
+    envios, reservar, liberar, publicar, despachar: iniciarRutaDinamica, notificar, tieneChofer
+});
+app.use((err, req, res, next) => {
+    if (err.code === 11000) return res.status(409).json({ error: 'Usuario ya registrado.' });
+    if (err.name === 'ValidationError' || err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Datos inválidos.' });
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    console.error(err.message);
+    res.status(500).json({ error: 'No se pudo completar la operación.' });
 });
 
-// ---------------------------------------------------------------------
-// DESPACHO COORDINADOR DISTRIBUIDO: Iniciar Ruta Dinámica
-// ---------------------------------------------------------------------
-function iniciarRutaDinamica(envioId, vehicleId) {
+async function iniciarRutaDinamica(envioId, vehicleId) {
     const envio = envios[envioId];
     if (!envio) return;
     const vId = vehicleId || envio.vehicleId;
-    if (!vId) return;
+    if (!vId || !['pendiente', 'sin_ruta'].includes(envio.estado)) return;
+    if (!envio.pedidoCoords || !envio.origenCoords || lockedVehicles[vId] ||
+        (vehicleAssignments[vId] && vehicleAssignments[vId] !== envioId)) return;
+    vehicleAssignments[vId] = envioId;
+    envio.vehicleId = vId;
+    envio.estado = 'calculando';
+    actualizarEstadoVehiculo(vId);
+    actualizarEnvio(envio);
 
     const currentPos = vehicles[vId] || { lat: -0.2295, lng: -78.5243 };
     const pedidoCoords = envio.pedidoCoords || { lat: -0.1950, lng: -78.4850 };
@@ -304,26 +344,34 @@ function iniciarRutaDinamica(envioId, vehicleId) {
         { lat: Number(origenCoords.lat), lng: Number(origenCoords.lng), label: 'origen' }
     ];
 
-    activeDynamicRoutes[vId] = { vehicleId: vId, envioId, waypoints, status: 'hacia_pedido' };
-    envio.estado = 'hacia_pedido';
-    envio.vehicleId = vId;
-    envio.waypoints = waypoints; // Copia permanente para poder ver la ruta después en el historial
-
-    const udpPayload = { type: 'assign_route', vehicleId: vId, envioId, waypoints };
-    const messageBuffer = Buffer.from(JSON.stringify(udpPayload));
+    let messageBuffer;
+    try {
+        const legs = await streetRoute(waypoints);
+        messageBuffer = routeCommand(vId, envioId, legs);
+        if (vehicleAssignments[vId] !== envioId) return;
+        await Envio.updateOne({ id: envioId }, { $set: { legs, waypoints, estado: 'hacia_pedido', vehicleId: vId } });
+        Object.assign(envio, { legs, waypoints, estado: 'hacia_pedido' });
+        activeDynamicRoutes[vId] = { vehicleId: vId, envioId, waypoints, legs, status: envio.estado };
+    } catch (err) {
+        console.warn('[Ruta]', err.message);
+        envio.estado = 'sin_ruta';
+        envio.vehicleId = null;
+        liberar(vId, envioId);
+        actualizarEnvio(envio);
+        return;
+    }
     udpServer.send(messageBuffer, SIMULATOR_UDP_PORT, SIMULATOR_HOST, (err) => {
         if (err) console.error(`[UDP out -> Simulador] Error al enviar comando de ruta para ${vId}:`, err);
         else console.log(`[UDP out -> Simulador] Comando de ruta dinámica enviado para ${vId} (Envío ${envioId})`);
     });
 
-    io.emit('ruta:dinamica', activeDynamicRoutes[vId]);
-    io.emit('envio:actualizado', envio);
+    publicar('ruta:dinamica', envio, activeDynamicRoutes[vId]);
+    publicar('envio:actualizado', envio);
 
     const chofer = Object.values(choferes).find(c => c.vehicleId === vId);
     if (chofer) {
-        const cuenta = usuarios.find(u => u.choferId === chofer.id);
-        if (cuenta) {
-            notificar({
+
+            await notificar({
                 para: `chofer:${chofer.id}`,
                 tipo: 'envio',
                 nivel: 'info',
@@ -331,7 +379,6 @@ function iniciarRutaDinamica(envioId, vehicleId) {
                 mensaje: `Se te asignó el envío ${envioId}. Revisa la ruta en tu mapa.`,
                 data: { envioId }
             });
-        }
     }
 }
 
@@ -358,8 +405,10 @@ function vehiculoEstaOcupado(vehicleId) {
 // ---------------------------------------------------------------------
 // WEBSOCKETS (Socket.io): Gestión de clientes, choferes y eventos
 // ---------------------------------------------------------------------
+let colaCatalogo = Promise.resolve();
 io.on('connection', (socket) => {
-    const usuario = socket.request.session.usuario;
+    const usuario = socket.data.usuario;
+    socket.join('usuario:' + usuario.id);
     const esRol = rol => usuario.rol === rol;
     const denegar = (msg) => socket.emit('operacion:rechazada', { message: msg || 'No tienes permisos para realizar esta acción.' });
     console.log(`[Socket.io] Cliente conectado: ${socket.id} (${usuario.username}, ${usuario.rol})`);
@@ -368,11 +417,11 @@ io.on('connection', (socket) => {
     if (usuario.clienteId) socket.join(`cliente:${usuario.clienteId}`);
     if (usuario.choferId) socket.join(`chofer:${usuario.choferId}`);
 
-    const misNotificaciones = notificaciones.filter(n =>
+    const esDestinatario = n =>
         n.para === `rol:${usuario.rol}` ||
         (usuario.clienteId && n.para === `cliente:${usuario.clienteId}`) ||
-        (usuario.choferId && n.para === `chofer:${usuario.choferId}`)
-    ).slice(-50);
+        (usuario.choferId && n.para === `chofer:${usuario.choferId}`);
+    const misNotificaciones = notificaciones.filter(esDestinatario).slice(-50);
 
     // Cada rol ve solo las novedades que le corresponden: el admin todas,
     // el chofer solo las suyas, el cliente solo las de sus propios envíos.
@@ -385,36 +434,54 @@ io.on('connection', (socket) => {
     }
 
     // Estado inicial: snapshot de todo lo que existe hasta ahora
+    const visible = e => e && (esRol('admin') || e.clienteId === usuario.clienteId ||
+        (esRol('chofer') && e.vehicleId && e.vehicleId === choferes[usuario.choferId]?.vehicleId));
     socket.emit('init', {
         vehicles,
         vehiculosInfo,
         novedades: novedadesVisibles,
-        clientes,
-        choferes,
-        rutas,
-        envios,
+        clientes: esRol('admin') ? clientes : {},
+        choferes: esRol('admin') ? choferes : Object.fromEntries(Object.values(choferes).map(({id,nombre,vehicleId}) => [id,{id,nombre,vehicleId}])),
+        rutas: esRol('admin') ? rutas : {},
+        envios: Object.fromEntries(Object.entries(envios).filter(([, e]) => visible(e))),
         lockedVehicles,
         vehicleStatuses,
-        activeDynamicRoutes,
+        activeDynamicRoutes: Object.fromEntries(Object.entries(activeDynamicRoutes).filter(([, r]) => visible(envios[r.envioId]))),
         notificaciones: misNotificaciones,
-        usuarios: esRol('admin') ? usuarios.map(publicoUsuario) : undefined,
         usuario
     });
 
-    // ---------------- Notificaciones ----------------
-    socket.on('notificacion:leer', (data) => {
-        const n = notificaciones.find(x => x.id === data?.id);
-        if (n) n.leida = true;
-    });
-    socket.on('notificaciones:leer_todas', () => {
-        for (const n of notificaciones) {
-            if (n.para === `rol:${usuario.rol}` ||
-                (usuario.clienteId && n.para === `cliente:${usuario.clienteId}`) ||
-                (usuario.choferId && n.para === `chofer:${usuario.choferId}`)) {
-                n.leida = true;
-            }
+    // Serializar cambios del catálogo para conservar las validaciones entre escrituras.
+    function guardar(evento, handler, catalogo = false) {
+        socket.on(evento, (datos, ack) => {
+            if (typeof datos === 'function') { ack = datos; datos = {}; }
+            if (typeof ack !== 'function') ack = undefined;
+            const tarea = async () => {
+                try {
+                    await handler(datos || {}, ack);
+                } catch (err) {
+                    console.error(evento, err.message);
+                    const error = err.code === 11000 ? 'Registro duplicado.' : 'No se pudo guardar el cambio.';
+                    if (typeof ack === 'function') ack({ ok: false, error });
+                    else denegar(error);
+                }
+            };
+            if (catalogo) colaCatalogo = colaCatalogo.then(tarea);
+            else tarea();
+        });
+    }
+
+    async function marcarLeidas(lista, ack) {
+        const ids = lista.filter(esDestinatario).filter(n => !n.leida).map(n => n.id);
+        if (ids.length) {
+            await Notificacion.updateMany({ id: { $in: ids } }, { $set: { leida: true } });
+            const cambios = new Set(ids);
+            for (const n of lista) if (cambios.has(n.id)) n.leida = true;
         }
-    });
+        ack?.({ ok: true });
+    }
+    guardar('notificacion:leer', ({ id }, ack) => marcarLeidas(notificaciones.filter(n => n.id === id), ack));
+    guardar('notificaciones:leer_todas', (_, ack) => marcarLeidas(notificaciones, ack));
 
     // LIBERAR VEHÍCULO - SOLO ADMINISTRADOR
     socket.on('vehiculo:liberar', (data) => {
@@ -507,7 +574,7 @@ io.on('connection', (socket) => {
     // =================================================================
 
     // ---- Vehículos ----
-    socket.on('vehiculo:crear', (data, ack) => {
+    guardar('vehiculo:crear', async (data, ack) => {
         if (!esRol('admin')) return denegar();
         const { placa, marca, modelo, tipo, capacidadKg, baseLat, baseLng } = data || {};
         if (!placa) return ack?.({ ok: false, error: 'La placa es obligatoria.' });
@@ -515,7 +582,8 @@ io.on('connection', (socket) => {
             return ack?.({ ok: false, error: 'Ya existe un vehículo con esa placa.' });
         }
         const id = `V${String(nextVehiculoId++).padStart(3, '0')}`;
-        seedVehiculo(id, {
+        const ficha = {
+            id,
             placa: placa.toUpperCase(),
             marca: marca || '',
             modelo: modelo || '',
@@ -523,7 +591,9 @@ io.on('connection', (socket) => {
             capacidadKg: Number(capacidadKg) || 500,
             baseLat: Number(baseLat) || -0.2295,
             baseLng: Number(baseLng) || -78.5243
-        });
+        };
+        await Vehiculo.create(ficha);
+        cargarVehiculo(ficha);
         vehicleStatuses[id] = obtenerEstadoVehiculo(id);
         // Avisar al simulador por UDP (Lab1) para que empiece a emitir telemetría de este vehículo
         const cmdAlta = Buffer.from(JSON.stringify({ type: 'add_vehicle', vehicleId: id, lat: vehiculosInfo[id].baseLat, lng: vehiculosInfo[id].baseLng }));
@@ -531,13 +601,13 @@ io.on('connection', (socket) => {
         io.emit('vehiculo:ficha_creada', vehiculosInfo[id]);
         io.emit('telemetry', vehicles[id]);
         ack?.({ ok: true, vehiculo: vehiculosInfo[id] });
-    });
+    }, true);
 
-    socket.on('vehiculo:editar', (data, ack) => {
+    guardar('vehiculo:editar', async (data, ack) => {
         if (!esRol('admin')) return denegar();
         const { id, placa, marca, modelo, tipo, capacidadKg } = data || {};
-        const v = vehiculosInfo[id];
-        if (!v) return ack?.({ ok: false, error: 'Vehículo no encontrado.' });
+        const v = { ...vehiculosInfo[id] };
+        if (!v.id) return ack?.({ ok: false, error: 'Vehículo no encontrado.' });
         if (placa && Object.values(vehiculosInfo).some(x => x.id !== id && x.placa.toUpperCase() === placa.toUpperCase())) {
             return ack?.({ ok: false, error: 'Ya existe otro vehículo con esa placa.' });
         }
@@ -546,11 +616,13 @@ io.on('connection', (socket) => {
         if (modelo !== undefined) v.modelo = modelo;
         if (tipo !== undefined) v.tipo = tipo;
         if (capacidadKg !== undefined) v.capacidadKg = Number(capacidadKg) || v.capacidadKg;
+        await Vehiculo.updateOne({ id }, { $set: v }, { runValidators: true });
+        vehiculosInfo[id] = v;
         io.emit('vehiculo:ficha_actualizada', v);
         ack?.({ ok: true, vehiculo: v });
-    });
+    }, true);
 
-    socket.on('vehiculo:eliminar', (data, ack) => {
+    guardar('vehiculo:eliminar', async (data, ack) => {
         if (!esRol('admin')) return denegar();
         const { id } = data || {};
         if (!vehiculosInfo[id]) return ack?.({ ok: false, error: 'Vehículo no encontrado.' });
@@ -560,6 +632,7 @@ io.on('connection', (socket) => {
         if (vehiculoEstaOcupado(id)) {
             return ack?.({ ok: false, error: 'No se puede eliminar: el vehículo está reservado o tiene un envío activo.' });
         }
+        await Vehiculo.deleteOne({ id });
         delete vehiculosInfo[id];
         delete vehicles[id];
         delete vehicleStatuses[id];
@@ -567,106 +640,67 @@ io.on('connection', (socket) => {
         udpServer.send(cmdBaja, SIMULATOR_UDP_PORT, SIMULATOR_HOST);
         io.emit('vehiculo:ficha_eliminada', { id });
         ack?.({ ok: true });
-    });
+    }, true);
 
-    // ---- Clientes ----
-    socket.on('cliente:crear', (data, ack) => {
-        if (!esRol('admin')) return denegar();
-        const { nombre, telefono, empresa, username, password } = data || {};
-        if (!nombre) return ack?.({ ok: false, error: 'El nombre es obligatorio.' });
-        if (username && usuarios.some(u => u.username === username)) {
-            return ack?.({ ok: false, error: 'Ese usuario de acceso ya existe.' });
+    // Las fichas se vinculan al acceso mediante usuarioId.
+    for (const rol of ['cliente', 'chofer']) {
+        const esChofer = rol === 'chofer';
+        const lista = esChofer ? choferes : clientes;
+        const campos = esChofer ? ['nombre','telefono','cedula','licencia','vehicleId'] : ['nombre','telefono','empresa'];
+        for (const accion of ['crear', 'editar', 'eliminar']) {
+            guardar(rol + ':' + accion, async (datos, ack) => {
+                if (!esRol('admin')) return denegar();
+                const fallo = error => ack?.({ ok: false, error });
+                const id = accion === 'crear' ? (esChofer ? 'CH' : 'C') + randomUUID() : datos?.id;
+                if (accion !== 'crear' && !Object.hasOwn(lista, id)) return fallo('Registro inexistente.');
+                try {
+                    if (accion === 'eliminar') {
+                        if (esChofer ? vehiculoEstaOcupado(lista[id].vehicleId) :
+                            Object.values(envios).some(e => e.clienteId === id && !['entregado','cancelado'].includes(e.estado))) {
+                            return fallo('Hay una reserva o envío activo.');
+                        }
+                        await Usuario.eliminarConPerfil(id, rol);
+                        delete lista[id];
+                        io.in('usuario:' + id).disconnectSockets(true);
+                        io.emit(rol + ':eliminado', { id });
+                        return ack?.({ ok: true });
+                    }
+                    const ficha = { ...lista[id], id };
+                    for (const key of campos) {
+                        if (typeof datos[key] === 'string' || datos[key] === null) ficha[key] = datos[key];
+                    }
+                    if (!ficha.nombre?.trim()) return fallo('El nombre es obligatorio.');
+                    if (esChofer) {
+                        ficha.vehicleId ||= null;
+                        if (ficha.vehicleId && !vehiculosInfo[ficha.vehicleId]) return fallo('Vehículo no encontrado.');
+                        if (ficha.vehicleId !== lista[id]?.vehicleId && vehiculoEstaOcupado(lista[id]?.vehicleId)) return fallo('Vehículo ocupado.');
+                        if (ficha.vehicleId && Object.values(lista).some(c => c.id !== id && c.vehicleId === ficha.vehicleId)) {
+                            return fallo('El vehículo ya tiene chofer.');
+                        }
+                    }
+                    const { id: _, ...perfil } = ficha;
+                    if (accion === 'crear') {
+                        await Usuario.registrar({ _id: id, rol, ...perfil }, datos.username, datos.password);
+                    } else {
+                        await perfiles[rol].updateOne({ usuarioId: id }, { $set: perfil }, { runValidators: true });
+                    }
+                    lista[id] = ficha;
+                    const evento = rol + (accion === 'crear' ? ':creado' : ':actualizado');
+                    io.to('rol:admin').emit(evento, ficha);
+                    if (esChofer) io.to('rol:cliente').to('rol:chofer').emit(evento, { id, nombre: ficha.nombre, vehicleId: ficha.vehicleId });
+                    ack?.({ ok: true, [rol]: ficha });
+                } catch (err) {
+                    fallo(err.code === 11000 ? 'Usuario o vehículo ya registrado.' : err.status ? err.message : 'No se pudo guardar.');
+                }
+            }, true);
         }
-        const id = `C${nextClienteId++}`;
-        clientes[id] = { id, nombre, telefono: telefono || '', empresa: empresa || '' };
-        if (username && password) crearCuenta({ username, password, rol: 'cliente', nombre, clienteId: id });
-        io.emit('cliente:creado', clientes[id]);
-        ack?.({ ok: true, cliente: clientes[id] });
-    });
-
-    socket.on('cliente:editar', (data, ack) => {
-        if (!esRol('admin')) return denegar();
-        const { id, nombre, telefono, empresa } = data || {};
-        const c = clientes[id];
-        if (!c) return ack?.({ ok: false, error: 'Cliente no encontrado.' });
-        if (nombre !== undefined) c.nombre = nombre;
-        if (telefono !== undefined) c.telefono = telefono;
-        if (empresa !== undefined) c.empresa = empresa;
-        const cuenta = usuarios.find(u => u.clienteId === id);
-        if (cuenta && nombre) cuenta.nombre = nombre;
-        io.emit('cliente:actualizado', c);
-        ack?.({ ok: true, cliente: c });
-    });
-
-    socket.on('cliente:eliminar', (data, ack) => {
-        if (!esRol('admin')) return denegar();
-        const { id } = data || {};
-        if (!clientes[id]) return ack?.({ ok: false, error: 'Cliente no encontrado.' });
-        const tieneEnviosActivos = Object.values(envios).some(e => e.clienteId === id && !['entregado', 'cancelado'].includes(e.estado));
-        if (tieneEnviosActivos) return ack?.({ ok: false, error: 'No se puede eliminar: tiene envíos activos.' });
-        delete clientes[id];
-        const idx = usuarios.findIndex(u => u.clienteId === id);
-        if (idx >= 0) usuarios.splice(idx, 1);
-        io.emit('cliente:eliminado', { id });
-        ack?.({ ok: true });
-    });
-
-    // ---- Choferes ----
-    socket.on('chofer:crear', (data, ack) => {
-        if (!esRol('admin')) return denegar();
-        const { nombre, cedula, telefono, vehicleId, username, password } = data || {};
-        if (!nombre) return ack?.({ ok: false, error: 'El nombre es obligatorio.' });
-        if (vehicleId && Object.values(choferes).some(ch => ch.vehicleId === vehicleId)) {
-            return ack?.({ ok: false, error: 'Ese vehículo ya tiene un chofer asignado.' });
-        }
-        if (username && usuarios.some(u => u.username === username)) {
-            return ack?.({ ok: false, error: 'Ese usuario de acceso ya existe.' });
-        }
-        const id = `CH${nextChoferId++}`;
-        choferes[id] = { id, nombre, cedula: cedula || '', telefono: telefono || '', vehicleId: vehicleId || null };
-        if (username && password) crearCuenta({ username, password, rol: 'chofer', nombre, choferId: id });
-        io.emit('chofer:creado', choferes[id]);
-        ack?.({ ok: true, chofer: choferes[id] });
-    });
-
-    socket.on('chofer:editar', (data, ack) => {
-        if (!esRol('admin')) return denegar();
-        const { id, nombre, cedula, telefono, vehicleId } = data || {};
-        const ch = choferes[id];
-        if (!ch) return ack?.({ ok: false, error: 'Chofer no encontrado.' });
-        if (vehicleId && vehicleId !== ch.vehicleId && Object.values(choferes).some(x => x.id !== id && x.vehicleId === vehicleId)) {
-            return ack?.({ ok: false, error: 'Ese vehículo ya tiene otro chofer asignado.' });
-        }
-        if (nombre !== undefined) ch.nombre = nombre;
-        if (cedula !== undefined) ch.cedula = cedula;
-        if (telefono !== undefined) ch.telefono = telefono;
-        if (vehicleId !== undefined) ch.vehicleId = vehicleId || null;
-        const cuenta = usuarios.find(u => u.choferId === id);
-        if (cuenta && nombre) cuenta.nombre = nombre;
-        io.emit('chofer:actualizado', ch);
-        ack?.({ ok: true, chofer: ch });
-    });
-
-    socket.on('chofer:eliminar', (data, ack) => {
-        if (!esRol('admin')) return denegar();
-        const { id } = data || {};
-        const ch = choferes[id];
-        if (!ch) return ack?.({ ok: false, error: 'Chofer no encontrado.' });
-        if (ch.vehicleId && vehiculoEstaOcupado(ch.vehicleId)) {
-            return ack?.({ ok: false, error: 'No se puede eliminar: su vehículo tiene un envío activo o está reservado.' });
-        }
-        delete choferes[id];
-        const idx = usuarios.findIndex(u => u.choferId === id);
-        if (idx >= 0) usuarios.splice(idx, 1);
-        io.emit('chofer:eliminado', { id });
-        ack?.({ ok: true });
-    });
+    }
 
     // ---- Rutas planificadas ----
-    socket.on('ruta:crear', (data, ack) => {
+    guardar('ruta:crear', async (data, ack) => {
         if (!esRol('admin')) return denegar();
         const id = `R${nextRutaId++}`;
-        rutas[id] = {
+        const ruta = {
             id,
             nombre: data.nombre || `Ruta ${id}`,
             origen: data.origen || '',
@@ -675,9 +709,11 @@ io.on('connection', (socket) => {
             choferId: data.choferId || null,
             estado: 'planificada'
         };
-        io.emit('ruta:creada', rutas[id]);
+        await Ruta.create(ruta);
+        rutas[id] = ruta;
+        io.to('rol:admin').emit('ruta:creada', ruta);
         ack?.({ ok: true, ruta: rutas[id] });
-    });
+    }, true);
 
     // ---- Liberar un vehículo a la fuerza (reservado, en ruta o "pegado") ----
     socket.on('vehiculo:forzar_liberar', (data, ack) => {
@@ -745,19 +781,19 @@ io.on('connection', (socket) => {
     });
 
     // ---- Incidencias / novedades: gestión del admin ----
-    socket.on('incidencia:responder', (data, ack) => {
+    guardar('incidencia:responder', async (data, ack) => {
         if (!esRol('admin')) return denegar();
         const { id, estado, respuesta } = data || {};
         const nov = novedades.find(n => n.id === id);
         if (!nov) return ack?.({ ok: false, error: 'Novedad no encontrada.' });
-        nov.estado = estado || 'resuelta';
-        nov.respuesta = respuesta || '';
-        nov.respondidaEn = Date.now();
+        const cambios = { estado: estado || 'resuelta', respuesta: respuesta || '', respondidaEn: Date.now() };
+        await Incidencia.updateOne({ id }, { $set: cambios }, { runValidators: true });
+        Object.assign(nov, cambios);
         let destinoCliente = null;
         if (nov.envioId && envios[nov.envioId]) destinoCliente = `cliente:${envios[nov.envioId].clienteId}`;
         const emisor = io.to('rol:admin').to(`chofer:${nov.choferId}`);
         (destinoCliente ? emisor.to(destinoCliente) : emisor).emit('novedad:actualizada', nov);
-        notificar({
+        await notificar({
             para: `chofer:${nov.choferId}`,
             tipo: 'novedad',
             nivel: nov.estado === 'resuelta' ? 'exito' : 'info',
@@ -766,72 +802,18 @@ io.on('connection', (socket) => {
             data: { novedadId: id }
         });
         ack?.({ ok: true, novedad: nov });
-    });
+    }, true);
 
     // =================================================================
     // ROL CLIENTE & Rutas dinámicas
     // =================================================================
-    socket.on('envio:crear', (data, ack) => {
-        if (!esRol('cliente')) return denegar();
-        if (data?.clienteId && data.clienteId !== usuario.clienteId) return denegar();
-        let assignedVehicleId = data.vehicleId || null;
-        if (assignedVehicleId) {
-            const lock = lockedVehicles[assignedVehicleId];
-            if (!lock || lock.socketId !== socket.id) {
-                const msg = 'Debes seleccionar y bloquear el vehículo antes de confirmar.';
-                socket.emit('operacion:rechazada', { message: msg });
-                return ack?.({ ok: false, error: msg });
-            }
-            if (Object.values(envios).some(e => e.vehicleId === assignedVehicleId && !['entregado', 'cancelado'].includes(e.estado))) {
-                const msg = 'El vehículo ya tiene un envío activo.';
-                socket.emit('operacion:rechazada', { message: msg });
-                return ack?.({ ok: false, error: msg });
-            }
-            const hasDriver = Object.values(choferes).some((ch) => ch.vehicleId === assignedVehicleId);
-            if (!hasDriver) assignedVehicleId = null;
+    socket.on('envio:crear', async (data, ack) => {
+        try {
+            const envio = await crearEnvio(usuario, data || {}, socket.id);
+            ack?.({ ok: true, envio });
+        } catch (err) {
+            ack?.({ ok: false, error: err.status ? err.message : 'No se pudo crear el envío.' });
         }
-
-        const id = `E${nextEnvioId++}`;
-        envios[id] = {
-            id,
-            clienteId: usuario.clienteId,
-            descripcion: data.descripcion || '',
-            pesoKg: Number(data.pesoKg) || null,
-            origen: data.origen || '',
-            destino: data.destino || '',
-            origenCoords: data.origenCoords || { lat: -0.2295, lng: -78.5243 },
-            pedidoCoords: data.pedidoCoords || { lat: -0.1950, lng: -78.4850 },
-            vehicleId: assignedVehicleId,
-            estado: 'pendiente',
-            creadoEn: Date.now()
-        };
-
-        if (assignedVehicleId) {
-            if (lockTimeouts[assignedVehicleId]) { clearTimeout(lockTimeouts[assignedVehicleId]); delete lockTimeouts[assignedVehicleId]; }
-            if (lockedVehicles[assignedVehicleId]) { delete lockedVehicles[assignedVehicleId]; io.emit('vehiculo:desbloqueado', { vehicleId: assignedVehicleId }); }
-            if (vehicleAssignments[assignedVehicleId]) {
-                const msg = 'Este vehículo ya tiene un envío asignado.';
-                socket.emit('operacion:rechazada', { message: msg });
-                delete envios[id];
-                return ack?.({ ok: false, error: msg });
-            }
-            vehicleAssignments[assignedVehicleId] = id;
-        }
-
-        io.emit('envio:creado', envios[id]);
-        if (assignedVehicleId) {
-            actualizarEstadoVehiculo(assignedVehicleId);
-            iniciarRutaDinamica(id, assignedVehicleId);
-        }
-        notificar({
-            para: 'rol:admin',
-            tipo: 'envio',
-            nivel: 'info',
-            titulo: 'Nuevo envío solicitado',
-            mensaje: `${clientes[usuario.clienteId]?.nombre || 'Un cliente'} solicitó el envío ${id}.`,
-            data: { envioId: id }
-        });
-        ack?.({ ok: true, envio: envios[id] });
     });
 
     socket.on('envio:seleccionar', (data) => {
@@ -844,21 +826,21 @@ io.on('connection', (socket) => {
         }
         if (esRol('cliente') && envio.clienteId !== usuario.clienteId) return denegar();
         console.log(`[Socket.io] Pedido ${envioId} seleccionado por ${socket.id}`);
-        if (envio.vehicleId) {
-            iniciarRutaDinamica(envioId, envio.vehicleId);
-        } else {
-            const freeVehicle = Object.values(choferes).map(c => c.vehicleId).find(v => v && (!activeDynamicRoutes[v] || activeDynamicRoutes[v].status === 'entregado'));
-            if (freeVehicle) {
-                envio.vehicleId = freeVehicle;
-                iniciarRutaDinamica(envioId, freeVehicle);
-            }
+        if (!['pendiente', 'sin_ruta'].includes(envio.estado)) return;
+        const elegido = envio.preferredVehicleId;
+        if (elegido && (!tieneChofer(elegido) || vehiculoEstaOcupado(elegido))) {
+            return denegar(`El vehículo ${elegido} no está disponible. Espera o cambia el vehículo en Editar.`);
         }
+        const disponible = elegido || Object.values(choferes).map(c => c.vehicleId)
+            .find(v => v && vehicles[v] && !vehiculoEstaOcupado(v));
+        if (!disponible) return denegar('No hay vehículos disponibles. Inténtalo más tarde.');
+        iniciarRutaDinamica(envioId, disponible);
     });
 
     // =================================================================
     // ROL CHOFER - Confirmar entrega y reportar novedad
     // =================================================================
-    socket.on('envio:entregar', (data, ack) => {
+    guardar('envio:entregar', async (data, ack) => {
         if (!esRol('chofer')) return denegar();
         const chofer = choferes[usuario.choferId];
         const vehicleId = chofer?.vehicleId;
@@ -868,9 +850,10 @@ io.on('connection', (socket) => {
         if (!vehicleId || envio.vehicleId !== vehicleId) return ack?.({ ok: false, error: 'Este envío no corresponde a tu vehículo.' });
         if (['entregado', 'cancelado'].includes(envio.estado)) return ack?.({ ok: false, error: 'Este envío ya fue cerrado.' });
 
+        if (!activeDynamicRoutes[vehicleId] || vehicleAssignments[vehicleId] !== envioId) return ack?.({ ok: false, error: 'Ruta no iniciada.' });
         envio.estado = 'entregado';
-        io.emit('envio:actualizado', envio);
-        notificar({
+        actualizarEnvio(envio);
+        await notificar({
             para: `cliente:${envio.clienteId}`,
             tipo: 'envio',
             nivel: 'exito',
@@ -893,7 +876,7 @@ io.on('connection', (socket) => {
 
 
 
-        actualizarEstadoVehiculo(vehicleId);
+        liberar(vehicleId, envioId);
 
         io.emit('vehiculo:entregado', {
             vehicleId,
@@ -905,7 +888,7 @@ io.on('connection', (socket) => {
     });
     const TIPOS_NOVEDAD = ['accidente', 'falla_mecanica', 'trafico', 'retraso', 'paquete', 'cliente_ausente', 'otro'];
     const AFECTAN_ENTREGA = ['accidente', 'falla_mecanica', 'trafico', 'retraso'];
-    socket.on('novedad:reportar', (data, ack) => {
+    guardar('novedad:reportar', async (data, ack) => {
         if (!esRol('chofer')) return denegar();
         const { tipo, prioridad, descripcion } = data || {};
         if (!TIPOS_NOVEDAD.includes(tipo)) return ack?.({ ok: false, error: 'Tipo de novedad inválido.' });
@@ -917,7 +900,7 @@ io.on('connection', (socket) => {
         const ubicacion = vehicleId && vehicles[vehicleId] ? { lat: vehicles[vehicleId].lat, lng: vehicles[vehicleId].lng } : null;
 
         const nov = {
-            id: `NV${nextNovedadId++}`,
+            id: `NV${randomUUID()}`,
             choferId: usuario.choferId,
             choferNombre: chofer?.nombre || usuario.nombre,
             vehicleId,
@@ -930,6 +913,7 @@ io.on('connection', (socket) => {
             respuesta: null,
             timestamp: Date.now()
         };
+        await Incidencia.create(nov);
         novedades.push(nov);
         io.to('rol:admin').to(`chofer:${nov.choferId}`).emit('novedad:nueva', nov);
         if (envioId) {
@@ -938,7 +922,7 @@ io.on('connection', (socket) => {
         }
 
         const nivelMap = { baja: 'info', media: 'info', alta: 'advertencia', critica: 'peligro' };
-        notificar({
+        await notificar({
             para: 'rol:admin',
             tipo: 'novedad',
             nivel: nivelMap[nov.prioridad] || 'info',
@@ -950,7 +934,7 @@ io.on('connection', (socket) => {
         if (envioId && AFECTAN_ENTREGA.includes(tipo)) {
             const envio = envios[envioId];
             if (envio) {
-                notificar({
+                await notificar({
                     para: `cliente:${envio.clienteId}`,
                     tipo: 'novedad',
                     nivel: 'advertencia',
@@ -961,7 +945,7 @@ io.on('connection', (socket) => {
             }
         }
         ack?.({ ok: true, novedad: nov });
-    });
+    }, true);
 
     socket.on('disconnect', () => {
         console.log(`[Socket.io] Cliente desconectado: ${socket.id}`);
@@ -978,7 +962,14 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-    console.log(`AMO - Servidor escuchando en http://localhost:${PORT}`);
-    console.log(`Gateway UDP en puerto ${UDP_PORT} | Coordinando con simulador en puerto ${SIMULATOR_UDP_PORT}`);
+async function iniciar() {
+    await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 5000 });
+    await cargarDatos();
+    udpServer.bind(UDP_PORT);
+    server.listen(PORT, () => console.log('NAM disponible en http://localhost:' + server.address().port));
+}
+
+iniciar().catch(err => {
+    console.error('No se pudo iniciar. Verifica MongoDB y backend/.env.', err.name, err.code || '');
+    process.exit(1);
 });

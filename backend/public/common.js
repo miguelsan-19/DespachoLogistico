@@ -254,6 +254,22 @@ function iniciarAMO(usuario) {
     AMO.socket.on('connect_error', () => { connEl.className = 'amo-conn bad'; connEl.innerHTML = '<span class="dot"></span><span>Sin conexión</span>'; });
     AMO.socket.on('operacion:rechazada', (d) => AMO.toast({ titulo: 'Acción no permitida', mensaje: d.message, nivel: 'peligro' }));
 
+    AMO.socket.on('disconnect', reason => {
+        if (reason === 'io server disconnect') window.location.replace('/login.html');
+    });
+    AMO.socket.on('envio:creado', e => { AMO.state.envios[e.id] = e; });
+    AMO.socket.on('envio:actualizado', e => {
+        AMO.state.envios[e.id] = e;
+        const ruta = AMO.state.activeDynamicRoutes[e.vehicleId];
+        if (ruta?.envioId === e.id) ruta.status = e.estado;
+    });
+    AMO.socket.on('envio:eliminado', e => { delete AMO.state.envios[e.id]; });
+    AMO.socket.on('ruta:dinamica', r => { AMO.state.activeDynamicRoutes[r.vehicleId] = r; });
+    AMO.socket.on('vehiculo:estado', v => { AMO.state.vehicleStatuses[v.vehicleId] = v; });
+    AMO.socket.on('vehiculo:liberado', v => { delete AMO.state.activeDynamicRoutes[v.vehicleId]; });
+    AMO.socket.on('chofer:creado', c => { AMO.state.choferes[c.id] = c; });
+    AMO.socket.on('chofer:actualizado', c => { AMO.state.choferes[c.id] = c; });
+    AMO.socket.on('chofer:eliminado', c => { delete AMO.state.choferes[c.id]; });
     AMO.socket.on('init', (data) => {
         Object.assign(AMO.state, data);
         AMO.state.novedades = data.novedades || [];
@@ -323,3 +339,42 @@ function iniciarAMO(usuario) {
         console.error('Error al iniciar dashboard:', e);
     }
 })();
+
+AMO.moverMarcador = function (marker, v) {
+    const target = [v.lat, v.lng];
+    const prev = marker.sample;
+    if (prev?.lastUpdate === v.lastUpdate && prev?.envioId === v.envioId) return;
+    marker.sample = v;
+    cancelAnimationFrame(marker.animationFrame);
+    function move(point) {
+        marker.setLatLng(point);
+
+    }
+
+    const route = AMO.state.activeDynamicRoutes[v.vehicleId];
+    const points = route?.legs?.[v.leg];
+    if (!points || route.envioId !== v.envioId || prev?.envioId !== v.envioId ||
+        prev.leg !== v.leg || !(v.cursor > prev.cursor)) {
+        move(target);
+        return;
+    }
+
+    // Incluir cada esquina entre las dos muestras UDP.
+    const path = [[prev.lat, prev.lng],
+        ...points.slice(Math.floor(prev.cursor) + 1, Math.ceil(v.cursor)), target];
+    const lengths = [0];
+    for (let i = 1; i < path.length; i++) {
+        lengths.push(lengths[i - 1] + L.latLng(path[i - 1]).distanceTo(path[i]));
+    }
+    const start = performance.now();
+    let i = 1;
+    function animate(now) {
+        const distance = lengths.at(-1) * Math.max(0, now - start) / 1950;
+        while (i < path.length && lengths[i] <= distance) i++;
+        if (i === path.length) return move(target);
+        const t = (distance - lengths[i - 1]) / (lengths[i] - lengths[i - 1]);
+        move(path[i - 1].map((x, axis) => x + t * (path[i][axis] - x)));
+        marker.animationFrame = requestAnimationFrame(animate);
+    }
+    marker.animationFrame = requestAnimationFrame(animate);
+};

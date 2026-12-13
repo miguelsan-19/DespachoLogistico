@@ -1,13 +1,22 @@
 {
   "name": "despacho-logistico-backend",
   "version": "1.0.0",
-  "description": "Backend del Centro de Despacho Logistico - Fase 1 (Primer Parcial)",
+  "description": "Despacho logístico con REST, MongoDB, JWT, WebSockets y UDP",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "mongo": "node -e \"require('node:fs').mkdirSync('.mongo-data',{recursive:true})\" && mongod --dbpath .mongo-data --bind_ip 127.0.0.1",
+    "test": "node --test test/*.test.js ../simulator/movement.test.js"
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cookie": "^0.7.2",
     "express": "^4.19.2",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.13.4",
     "socket.io": "^4.7.5"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   }
 }

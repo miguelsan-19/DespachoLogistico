@@ -24,24 +24,35 @@
     </div>
     <div class="amo-login-form-wrap">
         <div class="amo-login-form">
-            <h2>Bienvenido</h2>
-            <div class="sub">Ingresa con tu cuenta para continuar.</div>
+            <h2 id="titulo">Bienvenido</h2>
+            <div class="sub" id="ayuda">Ingresa con tu cuenta para continuar.</div>
+            <form id="acceso">
+            <div hidden class="mb-3" id="grupoNombre">
+                <label for="nombre" class="form-label">Nombre completo</label>
+                <input id="nombre" class="form-control" autocomplete="name">
+            </div>
 
             <div class="mb-3">
-                <label class="form-label small fw-semibold">Usuario</label>
-                <input type="text" class="form-control" id="loginUsuario" placeholder="Ej. admin" autocomplete="username">
+                <label for="loginUsuario" class="form-label small fw-semibold" id="identificador">Usuario o correo</label>
+                <input type="text" class="form-control" id="loginUsuario" placeholder="Ej. admin" autocomplete="username" required>
             </div>
-            <div class="mb-3">
-                <label class="form-label small fw-semibold">Contraseña</label>
+            <div class="mb-3" id="grupoClave">
+                <label for="loginPassword" class="form-label small fw-semibold">Contraseña</label>
                 <div class="input-group">
                     <input type="password" class="form-control" id="loginPassword" placeholder="••••••••" autocomplete="current-password">
-                    <button class="btn btn-outline-secondary" type="button" id="togglePassword"><i class="bi bi-eye"></i></button>
+                    <button class="btn btn-outline-secondary" type="button" id="togglePassword" aria-label="Mostrar u ocultar contraseña"><i class="bi bi-eye"></i></button>
                 </div>
             </div>
             <div class="alert alert-danger py-2 small d-none" id="loginError"></div>
-            <button class="btn btn-primary w-100 fw-bold py-2" id="btnIngresar">Ingresar</button>
+            <button type="submit" class="btn btn-primary w-100 fw-bold py-2" id="btnIngresar">Ingresar</button>
+            </form>
+            <div class="d-flex justify-content-between mt-3">
+                <button class="btn btn-link btn-sm px-0" data-mode="register">Crear cuenta</button>
+                <button class="btn btn-link btn-sm px-0" data-mode="recover">Olvidé mi contraseña</button>
+                <button class="btn btn-link btn-sm px-0" data-mode="login" hidden>Volver al ingreso</button>
+            </div>
 
-            <div class="mt-4 pt-3" style="border-top:1px solid var(--amo-border)">
+            <div id="demo" hidden class="mt-4 pt-3" style="border-top:1px solid var(--amo-border)">
                 <div class="small fw-semibold text-muted mb-2">Cuentas de demostración</div>
                 <div class="amo-demo-row" data-u="admin" data-p="admin123"><span>Administrador</span><span class="rol-tag">admin</span></div>
                 <div class="amo-demo-row" data-u="juan" data-p="1234"><span>Juan Pérez</span><span class="rol-tag">cliente</span></div>

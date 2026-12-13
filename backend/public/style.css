@@ -71,6 +71,7 @@ a { text-decoration: none; }
 
 .amo-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
+.leaflet-container { isolation: isolate; }
 .amo-topbar {
     height: 62px; flex-shrink: 0; background: #fff; border-bottom: 1px solid var(--amo-border);
     display: flex; align-items: center; gap: 14px; padding: 0 22px; position: sticky; top: 0; z-index: 20;
