@@ -22,6 +22,8 @@ const { Vehiculo, Ruta, Incidencia, Notificacion } = require('./models/Operacion
 const { instalarAuth } = require('./routes/auth');
 const instalarEnvios = require('./routes/envios');
 const { streetRoute, routeCommand } = require('./routing');
+const logger = require('./logger');
+const morganMiddleware = require('./logger/morganMiddleware');
 const dgram = require('dgram'); // Módulo nativo de Node.js para sockets UDP
 
 const app = express();
@@ -29,6 +31,7 @@ const server = http.createServer(app);
 const io = socketIO(server);
 
 // ---------------------------------------------------------------------
+app.use(morganMiddleware);
 app.use(express.json());
 instalarAuth(app, io, cuenta => {
     clientes[cuenta.id] = { id: cuenta.id, nombre: cuenta.nombre, telefono: '', empresa: '' };
@@ -313,12 +316,21 @@ function tieneChofer(id) {
 const crearEnvio = instalarEnvios(app, {
     envios, reservar, liberar, publicar, despachar: iniciarRutaDinamica, notificar, tieneChofer
 });
+// Ninguna ruta anterior respondió.
+app.use((req, res) => {
+    logger.warn(`Ruta no encontrada: ${req.method} ${req.originalUrl.split('?')[0]}`);
+    res.status(404).json({ error: 'Ruta no encontrada.' });
+});
 app.use((err, req, res, next) => {
-    if (err.code === 11000) return res.status(409).json({ error: 'Usuario ya registrado.' });
-    if (err.name === 'ValidationError' || err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Datos inválidos.' });
-    if (err.status) return res.status(err.status).json({ error: err.message });
-    console.error(err.message);
-    res.status(500).json({ error: 'No se pudo completar la operación.' });
+    let status = err.status || 500;
+    let error = err.status ? err.message : 'No se pudo completar la operación.';
+    if (err.code === 11000) [status, error] = [409, 'Usuario ya registrado.'];
+    else if (err.name === 'ValidationError' || err.type === 'entity.parse.failed') [status, error] = [400, 'Datos inválidos.'];
+    // En errores del cliente no se anota err.message: puede traer correos o contraseñas.
+    const origen = `${req.method} ${req.originalUrl.split('?')[0]} ${status}`;
+    if (status < 500) logger.warn(`${origen} - ${error}`);
+    else logger.error(`${origen} - ${err.stack || err.message}`);
+    res.status(status).json({ error });
 });
 
 async function iniciarRutaDinamica(envioId, vehicleId) {
