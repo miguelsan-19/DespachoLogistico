@@ -37,11 +37,18 @@ node fleet-simulator.js
 
 Los vehículos V001, V002 y V003 permanecen en su base hasta que se les asigna un envío.
 
+### Probar el retiro con foto
+
+1. Abre el portal del cliente y el del chofer en sesiones distintas (por ejemplo, una ventana normal y otra privada). Despacha un envío con el vehículo de ese chofer.
+2. Al llegar a la recogida, el simulador se detiene. El cliente ve **Retiro en proceso** y el chofer recibe el formulario. Si lo cierra, puede abrirlo de nuevo en **Mi jornada**.
+3. El chofer toma o selecciona una foto del paquete, revisa la vista previa y confirma el retiro. Si hay un problema, puede cerrar el formulario y reportar una novedad sin reanudar el recorrido.
+4. El servidor guarda la foto, el identificador del chofer y la hora en MongoDB. El cliente recibe el aviso de salida. Al llegar al destino, el simulador completa la entrega y se libera el vehículo.
+
 ## Roles
 
 - **Administrador**. Supervisa la flota en el mapa, registra clientes, choferes y vehículos, planifica rutas y atiende incidencias.
 - **Cliente**. Crea envíos, consulta sus pedidos y sigue el recorrido del vehículo.
-- **Chofer**. Consulta su vehículo y la ruta asignada, reporta incidencias y confirma entregas.
+- **Chofer**. Consulta su vehículo y la ruta asignada, reporta incidencias y confirma la recogida con una foto.
 
 ## Laboratorio 3 — API REST
 

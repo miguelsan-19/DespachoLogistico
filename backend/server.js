@@ -150,6 +150,11 @@ async function notificar({ para, tipo, nivel, titulo, mensaje, data }) {
 // ---------------------------------------------------------------------
 // GATEWAY UDP (Lab 1: Sockets Datagrama crudos)
 // ---------------------------------------------------------------------
+function continuarEntrega(vehicleId, envioId) {
+    const comando = Buffer.from(JSON.stringify({ type: 'pickup_confirmed', vehicleId, envioId }));
+    udpServer.send(comando, SIMULATOR_UDP_PORT, SIMULATOR_HOST);
+}
+
 const UDP_PORT = Number(process.env.GATEWAY_PORT || 41234);             // Puerto donde este backend escucha telemetría
 const SIMULATOR_UDP_PORT = Number(process.env.SIMULATOR_PORT || 41235);    // Puerto donde el simulador escucha comandos
 const SIMULATOR_HOST = process.env.SIMULATOR_HOST || 'localhost';
@@ -179,6 +184,17 @@ udpServer.on('message', async (msg, rinfo) => {
 
     if (!Object.hasOwn(vehicles, vehicleId)) return;
     if (envioId && (vehicleAssignments[vehicleId] !== envioId || activeDynamicRoutes[vehicleId]?.envioId !== envioId)) return;
+    if (envioId) {
+        const estado = envios[envioId]?.estado;
+        if (estado === 'entregado') return;
+        if (estado === 'hacia_origen' && status === 'recogiendo_pedido') {
+            // Reintentar si se perdió la confirmación UDP.
+            continuarEntrega(vehicleId, envioId);
+            return;
+        }
+        if (['hacia_origen', 'entregado'].includes(status) && estado !== 'hacia_origen') return;
+        if (status === 'hacia_pedido' && estado !== 'hacia_pedido') return;
+    }
     vehicles[vehicleId] = {
         leg: payload.leg, cursor: payload.cursor,
         vehicleId,
@@ -195,6 +211,17 @@ udpServer.on('message', async (msg, rinfo) => {
         if (envios[envioId].estado !== status) {
             envios[envioId].estado = status;
             actualizarEnvio(envios[envioId]);
+            if (status === 'recogiendo_pedido') {
+                const chofer = Object.values(choferes).find(c => c.vehicleId === vehicleId);
+                const nombre = chofer?.nombre?.trim().split(/\s+/)[0] || 'Tu chofer';
+                void notificar({
+                    para: 'cliente:' + envios[envioId].clienteId,
+                    tipo: 'envio',
+                    titulo: 'Retiro en proceso · ' + envioId,
+                    mensaje: nombre + ' llegó al punto de recogida y está retirando tu paquete.',
+                    data: { envioId, estado: status }
+                });
+            }
             if (status === 'entregado') {
 
                 const envio = envios[envioId];
@@ -851,53 +878,41 @@ io.on('connection', (socket) => {
     });
 
     // =================================================================
-    // ROL CHOFER - Confirmar entrega y reportar novedad
-    // =================================================================
-    guardar('envio:entregar', async (data, ack) => {
-        if (!esRol('chofer')) return denegar();
+    // ROL CHOFER - Registrar el retiro antes de iniciar el segundo tramo.
+    guardar('envio:recoger', async ({ envioId, foto }, ack) => {
+        const fallo = error => ack?.({ ok: false, error });
         const chofer = choferes[usuario.choferId];
         const vehicleId = chofer?.vehicleId;
-        const { envioId } = data || {};
         const envio = envios[envioId];
-        if (!envio) return ack?.({ ok: false, error: 'Envío no encontrado.' });
-        if (!vehicleId || envio.vehicleId !== vehicleId) return ack?.({ ok: false, error: 'Este envío no corresponde a tu vehículo.' });
-        if (['entregado', 'cancelado'].includes(envio.estado)) return ack?.({ ok: false, error: 'Este envío ya fue cerrado.' });
-
-        if (!activeDynamicRoutes[vehicleId] || vehicleAssignments[vehicleId] !== envioId) return ack?.({ ok: false, error: 'Ruta no iniciada.' });
-        envio.estado = 'entregado';
-        actualizarEnvio(envio);
+        if (!esRol('chofer') || !vehicleId || !envio || envio.vehicleId !== vehicleId ||
+            vehicleAssignments[vehicleId] !== envioId || activeDynamicRoutes[vehicleId]?.envioId !== envioId) {
+            return fallo('Este envío no está asignado a tu vehículo.');
+        }
+        if (envio.estado !== 'recogiendo_pedido') return fallo('El envío no está pendiente de recogida.');
+        try {
+            if (!Buffer.isBuffer(foto) || foto.length > 800000) throw Error();
+            const imagen = require('jpeg-js').decode(foto, {
+                maxResolutionInMP: 2, maxMemoryUsageInMB: 64, tolerantDecoding: false
+            });
+            if (imagen.width < 100 || imagen.height < 100) throw Error();
+        } catch {
+            return fallo('Adjunta una foto válida y legible del paquete.');
+        }
+        const cambios = { estado: 'hacia_origen', recogidoEn: Date.now(), recogidoPor: chofer.id };
+        const resultado = await Envio.updateOne({ id: envioId, vehicleId, estado: 'recogiendo_pedido' },
+            { $set: { ...cambios, fotoRecogida: foto } });
+        if (!resultado.modifiedCount) return fallo('La recogida ya cambió de estado. Revisa tu jornada.');
+        Object.assign(envio, cambios);
+        activeDynamicRoutes[vehicleId].status = envio.estado;
+        publicar('envio:actualizado', envio);
+        continuarEntrega(vehicleId, envioId);
+        ack?.({ ok: true });
         await notificar({
-            para: `cliente:${envio.clienteId}`,
-            tipo: 'envio',
-            nivel: 'exito',
-            titulo: 'Entrega completada',
-            mensaje: `Tu envío ${envioId} fue entregado con éxito.`,
-            data: { envioId }
+            para: 'cliente:' + envio.clienteId, tipo: 'envio', nivel: 'exito',
+            titulo: 'Pedido en camino · ' + envioId,
+            mensaje: chofer.nombre.trim().split(/\s+/)[0] + ' ya retiró tu paquete y se dirige al punto de entrega.',
+            data: { envioId, estado: envio.estado }
         });
-
-
-
-        // Detener la ruta del simulador.
-        delete activeDynamicRoutes[vehicleId];
-
-        const cmd = Buffer.from(JSON.stringify({
-            type: 'cancel_route',
-            vehicleId
-        }));
-
-        udpServer.send(cmd, SIMULATOR_UDP_PORT, SIMULATOR_HOST);
-
-
-
-        liberar(vehicleId, envioId);
-
-        io.emit('vehiculo:entregado', {
-            vehicleId,
-            envioId
-        });
-
-        ack?.({ ok: true, envio });
-
     });
     const TIPOS_NOVEDAD = ['accidente', 'falla_mecanica', 'trafico', 'retraso', 'paquete', 'cliente_ausente', 'otro'];
     const AFECTAN_ENTREGA = ['accidente', 'falla_mecanica', 'trafico', 'retraso'];

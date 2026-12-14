@@ -12,7 +12,7 @@ function prepareLeg(points) {
 }
 
 function advance(route, interval) {
-    if (route.pause && --route.pause === 0) {
+    if (route.leg === 0 && route.recogidaConfirmada && route.tick >= route.legs[0].ticks) {
         route.leg = 1;
         route.tick = 0;
     }
@@ -20,7 +20,6 @@ function advance(route, interval) {
     const { points, distances, ticks } = route.legs[leg];
     const length = distances.at(-1);
     if (route.tick >= ticks) {
-        if (!leg && !route.pause) route.pause = 2;
         const [lat, lng] = points.at(-1);
         return { lat, lng, leg, envioId, cursor: points.length - 1, speed: 0,
             status: leg ? 'entregado' : 'recogiendo_pedido' };

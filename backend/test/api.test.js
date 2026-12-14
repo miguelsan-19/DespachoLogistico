@@ -121,6 +121,33 @@ test('API, MongoDB, sesiones de los tres roles y despacho por UDP', { timeout: 3
     assert.equal(JSON.parse(packet).envioId, viaje.id);
     for (const ruta of await Promise.all(rutas)) assert.equal(ruta[0].legs[0].length, 3);
     await api('DELETE','envios/' + viaje.id,409,undefined,juan);
+    const muestra = status => udp.send(JSON.stringify({
+        vehicleId:'V001', lat:-0.21, lng:-78.51, envioId:viaje.id, status
+    }), origen.port, origen.address);
+    const recoger = (socket, foto) => socket.timeout(5000).emitWithAck('envio:recoger', { envioId: viaje.id, foto });
+    const foto = require('jpeg-js').encode({ width: 120, height: 120, data: Buffer.alloc(120 * 120 * 4) }).data;
+    assert.equal((await recoger(conductor, foto)).ok, false);
+    const llegada = siguiente(cliente, 'notificacion');
+    muestra('recogiendo_pedido');
+    muestra('recogiendo_pedido');
+    assert.match((await llegada)[0].mensaje, /^Carlos/);
+    muestra('hacia_origen');
+    muestra('entregado');
+    assert.equal((await recoger(cliente, foto)).ok, false);
+    assert.equal((await recoger(conductor, Buffer.from('sin foto'))).ok, false);
+    assert.equal((await api('GET','envios/' + viaje.id,200,undefined,juan)).estado, 'recogiendo_pedido');
+    const avisoSalida = siguiente(cliente, 'notificacion');
+    const reanudar = siguiente(udp, 'message');
+    assert.equal((await recoger(conductor, foto)).ok, true);
+    assert.deepEqual(JSON.parse((await reanudar)[0]), {
+        type: 'pickup_confirmed', vehicleId: 'V001', envioId: viaje.id
+    });
+    assert.match((await avisoSalida)[0].mensaje, /^Carlos ya retiró/);
+    assert.equal((await recoger(conductor, foto)).ok, false);
+    const registrado = await api('GET','envios/' + viaje.id,200,undefined,juan);
+    assert.equal(registrado.estado, 'hacia_origen');
+    assert.equal(registrado.fotoRecogida, undefined);
+    assert.ok((await con.collection('envios').findOne({ id: viaje.id })).fotoRecogida);
     const libre = siguiente(cliente,'vehiculo:liberado');
     udp.send(JSON.stringify({ vehicleId:'V001', lat:-0.21, lng:-78.5, envioId:viaje.id, status:'entregado' }), origen.port, origen.address);
     await libre;

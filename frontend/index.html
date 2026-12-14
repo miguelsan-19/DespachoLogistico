@@ -305,6 +305,26 @@
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="/socket.io/socket.io.js"></script>
+<dialog id="retiro" class="border-0 shadow rounded-4 p-4" style="width:min(440px,94vw)" aria-labelledby="tituloRetiro">
+    <form id="formRetiro" class="d-grid gap-3">
+        <div>
+            <div class="small text-primary fw-semibold mb-1">PASO 1 DE 2 · RECOGIDA</div>
+            <h2 class="h5" id="tituloRetiro">Llegaste al punto de recogida</h2>
+            <div id="detalleRetiro" class="bg-light rounded-3 p-2 small text-break" style="white-space:pre-line"></div>
+        </div>
+        <div>
+            <label class="form-label fw-semibold" for="fotoRetiro">Foto del paquete</label>
+            <input type="file" id="fotoRetiro" class="form-control" accept="image/*" capture="environment" required>
+            <div class="form-text">Muestra el paquete completo. Evita incluir rostros o datos personales.</div>
+        </div>
+        <img id="vistaRetiro" class="w-100 rounded-3" style="max-height:200px;object-fit:contain" alt="Vista previa del paquete" hidden>
+        <label class="d-flex gap-2"><input type="checkbox" class="form-check-input flex-shrink-0" required>Recibí el paquete y verifiqué que corresponde a este envío.</label>
+        <div id="errorRetiro" class="small text-danger" role="alert" hidden></div>
+        <button type="submit" class="btn btn-success">Confirmar retiro e iniciar entrega</button>
+        <button type="button" class="btn btn-outline-secondary">Aún no tengo el paquete</button>
+        <small class="text-muted">La ruta seguirá en pausa hasta que confirmes. Puedes volver desde Mi jornada.</small>
+    </form>
+</dialog>
 <script src="common.js"></script>
 <script src="admin.js"></script>
 <script src="direcciones.js"></script>

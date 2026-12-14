@@ -90,8 +90,13 @@ client.on('message', (msg, rinfo) => {
             if (!Object.hasOwn(fixedPositions, vehicleId)) return;
             const legs = JSON.parse(inflateRawSync(Buffer.from(geometry, 'base64'),
                 { maxOutputLength: 1024 * 1024 }).toString()).map(prepareLeg);
-            dynamicRoutes[vehicleId] = { envioId, legs, leg: 0, tick: 0, pause: 0 };
+            dynamicRoutes[vehicleId] = { envioId, legs, leg: 0, tick: 0, recogidaConfirmada: false };
             console.log('[UDP] Ruta recibida', vehicleId, envioId);
+        } else if (data.type === 'pickup_confirmed') {
+            const ruta = dynamicRoutes[data.vehicleId];
+            if (ruta && ruta.envioId === data.envioId && ruta.tick >= ruta.legs[0].ticks) {
+                ruta.recogidaConfirmada = true;
+            }
         } else if (data.type === 'cancel_route') {
             const { vehicleId } = data;
             if (vehicleId && dynamicRoutes[vehicleId]) {

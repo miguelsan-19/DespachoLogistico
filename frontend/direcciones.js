@@ -48,10 +48,8 @@ AMO.direcciones = function (mapa, iconos, alCambiar) {
             p.busqueda?.abort();
             p.busqueda = p.pendiente = null;
             p.opciones.hidden = true;
-            const texto = p.campo.value.trim();
-            const nombre = interpretar(texto) ? texto.replace(/\([^()]*\)\s*$/, '').trim() : texto;
-            p.campo.value = !nombre || par.test(nombre) ? formato({lat, lng}) :
-                interpretar(texto) ? nombre + ' (' + formato({lat, lng}) + ')' : nombre;
+            p.opciones.replaceChildren();
+            p.campo.value = formato({ lat, lng });
         }
         p.coords = { lat, lng };
         p.texto = p.campo.value.trim();
@@ -61,6 +59,38 @@ AMO.direcciones = function (mapa, iconos, alCambiar) {
         } else p.marcador.setLatLng(p.coords);
         p.estado.textContent = '✓ ' + formato(p.coords);
         guardar();
+        if (manual) p.pendiente = consultarDireccion(p);
+    }
+
+    function nombreLugar(a) {
+        return [...new Set([a.name, a.street, a.housenumber, a.district, a.city].filter(Boolean))].join(', ');
+    }
+
+    async function consultarDireccion(p) {
+        const control = new AbortController();
+        p.busqueda = control;
+        const { lat, lng } = p.coords;
+        const reloj = setTimeout(() => control.abort(), 6000);
+        p.estado.textContent = 'Buscando dirección… ' + formato(p.coords);
+        try {
+            const params = new URLSearchParams({ lat, lon: lng, limit: 1 });
+            const res = await fetch('https://photon.komoot.io/reverse?' + params, { signal: control.signal });
+            if (!res.ok) throw Error();
+            const datos = await res.json();
+            if (p.busqueda !== control || control.signal.aborted) return;
+            const lugar = datos.features[0];
+            const nombre = nombreLugar(lugar.properties);
+            const [lon, latitud] = lugar.geometry.coordinates;
+            if (!nombre || mapa.distance(p.coords, [latitud, lon]) > 150) throw Error();
+            p.campo.value = p.texto = nombre;
+            p.estado.textContent = '✓ ' + formato(p.coords);
+            guardar();
+        } catch {
+            if (p.busqueda === control) p.estado.textContent = 'Sin dirección cercana. Se usarán las coordenadas.';
+        } finally {
+            clearTimeout(reloj);
+            if (p.busqueda === control) p.busqueda = p.pendiente = null;
+        }
     }
 
     async function buscar(p, texto, signal) {
@@ -83,8 +113,7 @@ AMO.direcciones = function (mapa, iconos, alCambiar) {
         if (signal.aborted || texto !== p.campo.value.trim()) return;
         const lugares = datos.features.map(f => {
             const [lng, lat] = f.geometry.coordinates;
-            const a = f.properties;
-            const nombre = [...new Set([a.name, a.street, a.housenumber, a.district, a.city].filter(Boolean))].join(', ');
+            const nombre = nombreLugar(f.properties);
             return { lat, lng, nombre };
         }).filter(l => valido(l) && mapa.distance([-0.22, -78.51], l) < 80000);
         if (!lugares.length) throw Error('Sin coincidencias cerca de Quito.');
@@ -102,7 +131,7 @@ AMO.direcciones = function (mapa, iconos, alCambiar) {
 
     function resolver(p) {
         const texto = p.campo.value.trim();
-        if (!texto || (p.coords && texto === p.texto)) return;
+        if (!texto || (p.coords && texto === p.texto)) return p.pendiente;
         if (p.pendiente && p.consulta === texto) return p.pendiente;
         invalidar(p);
         p.consulta = texto;

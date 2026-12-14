@@ -13,5 +13,7 @@ module.exports = mongoose.model('Envio', new mongoose.Schema({
     origen: String, destino: String,
     origenCoords: punto, pedidoCoords: punto,
     vehicleId: String, preferredVehicleId: String, estado: String, creadoEn: Number,
+    fotoRecogida: { type: Buffer, select: false },
+    recogidoEn: Number, recogidoPor: String,
     waypoints: [punto], legs: [[[Number]]]
 }, { id: false, versionKey: false, minimize: false }));

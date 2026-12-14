@@ -18,17 +18,23 @@ test('Ruta con esquina, recogida y entrega por UDP', async t => {
     const packet = JSON.parse(routeCommand('V001', 'E1', result));
     const decoded = JSON.parse(inflateRawSync(Buffer.from(packet.geometry, 'base64')));
     assert.deepEqual(decoded, legs);
-    const route = { legs: decoded.map(prepareLeg), leg: 0, tick: 0, pause: 0, envioId: 'E1' };
+    const route = { legs: decoded.map(prepareLeg), leg: 0, tick: 0, envioId: 'E1' };
     const samples = Array.from({length: 15}, () => advance(route, 2000));
     for (const p of samples.filter(p => p.leg === 0)) assert.ok(p.lat === 0 || p.lng === 0.001);
-    assert.equal(samples.filter(p => p.status === 'recogiendo_pedido').length, 2);
-    assert.equal(samples[7].status, 'hacia_origen');
+    for (const p of samples.slice(5)) {
+        assert.equal(p.status, 'recogiendo_pedido');
+        assert.equal(p.speed, 0);
+        assert.equal(p.leg, 0);
+    }
+    route.recogidaConfirmada = true;
+    samples.push(...Array.from({length: 6}, () => advance(route, 2000)));
+    assert.equal(samples[15].status, 'hacia_origen');
     assert.equal(samples.at(-1).status, 'entregado');
     assert.equal(samples.at(-1).lng, 0);
 });
 
 test('Puntos coincidentes sin divisi?n por cero', () => {
     const leg = prepareLeg([[0,0]]);
-    const route = {legs: [leg,leg], leg:0, tick:0, pause:0};
+    const route = {legs: [leg,leg], leg:0, tick:0, };
     for (let i=0; i<6; i++) assert.equal(advance(route, 2000).cursor, 0);
 });
