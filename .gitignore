@@ -2,15 +2,18 @@
 node_modules/
 **/node_modules/
 
-# Variables de entorno (si luego agregan credenciales de BD, API keys, etc.)
+# Variables de entorno (claves de Google, JWT_SECRET...). Solo se versiona el ejemplo.
 .env
-.env.local
+.env.*
+!.env.example
+**/.env
 .mongo-data/
 
 # Logs
 *.log
 npm-debug.log*
-backend/logs/
+**/logs/
+*.log.gz
 
 # Sistema operativo
 .DS_Store
@@ -19,3 +22,10 @@ Thumbs.db
 # Editores
 .vscode/
 .idea/
+
+# Pruebas automáticas (se quedan solo en cada equipo)
+backend/test/
+**/*.test.js
+
+# Presentación del proyecto (solo local)
+presentacion/

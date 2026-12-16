@@ -186,8 +186,9 @@
 
     const ESTADO_INFO = {
         hacia_pedido: { texto: '1/2 Hacia la recogida', pct: 35, clase: 'b-blue' },
-        recogiendo_pedido: { texto: 'Recogiendo el paquete', pct: 50, clase: 'b-amber' },
-        hacia_origen: { texto: '2/2 Hacia la entrega', pct: 80, clase: 'b-blue' },
+        recogiendo_pedido: { texto: 'Retiro en proceso', pct: 50, clase: 'b-amber' },
+        hacia_origen: { texto: 'En camino a la entrega', pct: 80, clase: 'b-blue' },
+        entregando_pedido: { texto: 'Llegó a la entrega', pct: 95, clase: 'b-amber' },
         entregado: { texto: 'Entregado', pct: 100, clase: 'b-green' }
     };
     function actualizarBannerRuta(routeData) {
@@ -198,7 +199,15 @@
         document.getElementById('dynRouteVehicleTitle').textContent = `Vehículo ${routeData.vehicleId} · Envío ${routeData.envioId || ''}`;
         document.getElementById('dynRouteStatusBadge').className = `amo-badge ${info.clase}`;
         document.getElementById('dynRouteStatusBadge').textContent = info.texto;
-        document.getElementById('dynRouteStepDesc').textContent = routeData.status === 'entregado' ? '¡Tu pedido llegó a su destino!' : 'Tu pedido está en camino, síguelo en el mapa.';
+        const nombre = choferDe(routeData.vehicleId)?.nombre.split(' ')[0] || 'Tu chofer';
+        const mensajes = {
+            hacia_pedido: nombre + ' va al punto de recogida.',
+            recogiendo_pedido: nombre + ' está retirando tu paquete. Te avisaremos cuando salga hacia la entrega.',
+            hacia_origen: nombre + ' ya retiró tu paquete y se dirige al punto de entrega.',
+            entregando_pedido: nombre + ' llegó al punto de entrega.',
+            entregado: '¡Tu pedido llegó a su destino!'
+        };
+        document.getElementById('dynRouteStepDesc').textContent = mensajes[routeData.status] || 'Preparando tu recorrido.';
         document.getElementById('dynRouteProgressBar').style.width = `${info.pct}%`;
     }
 
@@ -242,7 +251,7 @@
         if (!mios.length) { cont.innerHTML = '<div class="amo-empty">Aún no tienes envíos. Llena el formulario para crear el primero.</div>'; return; }
         cont.innerHTML = mios.map(e => `
             <div class="d-flex flex-column gap-1 px-3 py-3 border-bottom" style="cursor:pointer;${activeSelectedEnvioId === e.id ? 'background:#eff6ff' : ''}" data-envio="${e.id}">
-                <div class="d-flex justify-content-between align-items-center"><b style="font-size:.88rem">${AMO.esc(e.descripcion)}</b><span class="amo-badge ${AMO.badgeEstado(e.estado)}">${AMO.esc(e.estado.replace(/_/g, ' '))}</span></div>
+                <div class="d-flex justify-content-between align-items-center"><b style="font-size:.88rem">${AMO.esc(e.descripcion)}</b><span class="amo-badge ${AMO.badgeEstado(e.estado)}">${AMO.esc(ESTADO_INFO[e.estado]?.texto || e.estado.replace(/_/g, ' '))}</span></div>
                 <div class="small text-break"><span class="text-primary">Recogida</span> ${AMO.esc(e.destino)}<br><span class="text-success">Entrega</span> ${AMO.esc(e.origen)}</div>
                 <div class="text-muted" style="font-size:.76rem">${e.vehicleId ? `Vehículo ${AMO.esc(e.vehicleId)}` : e.preferredVehicleId ? `Vehículo preferido: ${AMO.esc(e.preferredVehicleId)}` : 'Sin vehículo'} · ${e.id}</div>
                 ${['pendiente', 'sin_ruta'].includes(e.estado) ? '<div class="d-flex gap-2"><button data-action="despachar" class="btn btn-primary btn-sm">Despachar</button><button data-action="editar" class="btn btn-outline-secondary btn-sm">Editar</button><button data-action="eliminar" class="btn btn-outline-danger btn-sm">Eliminar</button></div>' : ''}
@@ -335,6 +344,10 @@
             direcciones.restaurar();
             restaurado = true;
         }
+        const rutas = Object.values(AMO.state.activeDynamicRoutes);
+        const activa = rutas.find(r => r.envioId === activeSelectedEnvioId) || rutas[0];
+        activeSelectedEnvioId = activa?.envioId || null;
+        actualizarBannerRuta(activa);
         renderEnviosCliente();
         renderAvisosCliente();
         AMO.socket.on('novedad:nueva', (n) => { AMO.state.novedades.push(n); renderAvisosCliente(); });
@@ -468,7 +481,7 @@
     // =================================================================
     // PORTAL CHOFER
     // =================================================================
-    let choferMap = null, choferMarker = null, choferRouteLayer = null;
+    let choferMap = null, choferMarker = null, choferCapas = {}, choferRutaPintada = null;
 
     function iniciarMapaChofer() {
         if (choferMap || !document.getElementById('mapaChofer')) return;
@@ -486,11 +499,92 @@
             choferMap.panTo([v.lat, v.lng], { animate: true });
         }
         const ruta = ch?.vehicleId ? AMO.state.activeDynamicRoutes[ch.vehicleId] : null;
-        if (ruta && ruta.waypoints) {
-            if (choferRouteLayer) choferMap.removeLayer(choferRouteLayer);
-            choferRouteLayer = L.polyline(ruta.legs, { color: AMO.colorVehiculo(ch.vehicleId), weight: 4, smoothFactor: 0 }).addTo(choferMap);
+        // Ruta con los puntos de recogida y de entrega; solo se redibuja cuando llega una ruta nueva.
+        if (ruta && ruta.waypoints && ruta !== choferRutaPintada) {
+            choferRutaPintada = ruta;
+            pintarRutaDinamica(ruta, choferMap, choferCapas);
+            choferMap.fitBounds(L.latLngBounds(ruta.legs.flat()), { padding: [40, 40], maxZoom: 16 });
         }
     }
+
+    const retiro = document.getElementById('retiro');
+    const formulario = document.getElementById('formRetiro');
+    const archivo = document.getElementById('fotoRetiro');
+    const vista = document.getElementById('vistaRetiro');
+    const errorRetiro = document.getElementById('errorRetiro');
+    const confirmar = formulario.querySelector('[type=submit]');
+    let retiroId = null;
+    let foto = null;
+
+    function limpiarFoto() {
+        if (vista.src) URL.revokeObjectURL(vista.src);
+        vista.removeAttribute('src');
+        vista.hidden = errorRetiro.hidden = true;
+        foto = null;
+    }
+
+    function sincronizarRetiro(envio) {
+        const pendiente = envio?.estado === 'recogiendo_pedido' ? envio.id : null;
+        if (pendiente === retiroId) return;
+        retiroId = pendiente;
+        retiro.close();
+        formulario.reset();
+        limpiarFoto();
+        if (!pendiente) return;
+        document.getElementById('detalleRetiro').textContent =
+            'Envío ' + envio.id + ' · ' + envio.descripcion + '\nRecogida: ' + envio.destino;
+        retiro.showModal();
+    }
+
+    formulario.querySelector('[type=button]').onclick = () => retiro.close();
+    archivo.onchange = async () => {
+        limpiarFoto();
+        const fichero = archivo.files[0];
+        if (!fichero) return;
+        confirmar.disabled = true;
+        try {
+            const imagen = await createImageBitmap(fichero);
+            const escala = Math.min(1, 960 / Math.max(imagen.width, imagen.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(imagen.width * escala);
+            canvas.height = Math.round(imagen.height * escala);
+            canvas.getContext('2d').drawImage(imagen, 0, 0, canvas.width, canvas.height);
+            imagen.close();
+            const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+            if (archivo.files[0] !== fichero) return;
+            if (!jpeg || jpeg.size > 800000 || Math.min(canvas.width, canvas.height) < 100) throw Error();
+            foto = jpeg;
+            vista.src = URL.createObjectURL(foto);
+            vista.hidden = false;
+        } catch {
+            if (archivo.files[0] !== fichero) return;
+            errorRetiro.textContent = 'No se pudo preparar la imagen. Prueba con otra foto JPG o PNG.';
+            errorRetiro.hidden = false;
+        } finally {
+            if (archivo.files[0] === fichero) confirmar.disabled = false;
+        }
+    };
+
+    formulario.onsubmit = async event => {
+        event.preventDefault();
+        if (!foto || !retiroId || confirmar.disabled) return;
+        const envioId = retiroId;
+        confirmar.disabled = archivo.disabled = true;
+        confirmar.textContent = 'Guardando foto…';
+        try {
+            const res = await AMO.socket.timeout(15000).emitWithAck('envio:recoger', { envioId, foto });
+            if (!res?.ok) throw Error(res?.error || 'No se pudo confirmar el retiro.');
+            AMO.toast({ titulo: 'Retiro confirmado', mensaje: 'Continúa al punto de entrega.', nivel: 'exito' });
+        } catch (err) {
+            if (retiroId !== envioId) return;
+            errorRetiro.textContent = err.message === 'operation has timed out'
+                ? 'Sin respuesta. Revisa tu conexión e inténtalo de nuevo.' : err.message;
+            errorRetiro.hidden = false;
+        } finally {
+            confirmar.disabled = archivo.disabled = false;
+            confirmar.textContent = 'Confirmar retiro e iniciar entrega';
+        }
+    };
 
     function renderChoferInfo() {
         const el = document.getElementById('choferInfo');
@@ -499,25 +593,35 @@
         const v = ch.vehicleId ? AMO.state.vehicles[ch.vehicleId] : null;
         const envioId = ch.vehicleId ? (AMO.state.vehicleStatuses[ch.vehicleId] || {}).envioId : null;
         const envio = envioId ? AMO.state.envios[envioId] : null;
+        sincronizarRetiro(envio);
         let html = `<div class="d-flex align-items-center gap-2 mb-2"><div class="amo-avatar">${ch.nombre.split(' ').map(p => p[0]).slice(0, 2).join('')}</div><div><b>${AMO.esc(ch.nombre)}</b><div class="text-muted" style="font-size:.78rem">${ch.vehicleId ? AMO.esc(ch.vehicleId) : 'Sin vehículo asignado'}</div></div></div>`;
-        if (v) html += `<div class="small text-muted mb-2">Velocidad actual: ${(v.speed || 0).toFixed(0)} km/h · Estado: <span class="amo-badge ${AMO.badgeEstado(v.status)}">${AMO.esc((v.status || '').replace(/_/g, ' '))}</span></div>`;
+        if (v) html += `<div class="small text-muted mb-2">Velocidad actual: ${(v.speed || 0).toFixed(0)} km/h · Estado: <span class="amo-badge ${AMO.badgeEstado(v.status)}">${AMO.esc(ESTADO_INFO[envio?.estado]?.texto || (v.status || '').replace(/_/g, ' '))}</span></div>`;
         if (envio && !['entregado', 'cancelado'].includes(envio.estado)) {
             html += `<div class="p-2 rounded-3" style="background:#f8fafc"><b style="font-size:.84rem">Envío ${envio.id}</b><div class="small text-muted">${AMO.esc(envio.descripcion)}</div><div class="small text-muted mt-1">Recogida: ${AMO.esc(envio.destino)}<br>Entrega: ${AMO.esc(envio.origen)}</div>
-                <button class="btn btn-success btn-sm w-100 mt-2" data-confirmar-entrega="${envio.id}"><i class="bi bi-check2-circle me-1"></i>Confirmar entrega y liberar vehículo</button>
+                ${retiroId ? '<button class="btn btn-primary btn-sm w-100 mt-2" data-retiro>Registrar retiro con foto</button>' :
+                    envio.estado === 'entregando_pedido' ? '<button class="btn btn-success btn-sm w-100 mt-2" data-entregar="' + AMO.esc(envio.id) + '">Marcar como entregado</button>' :
+                    '<div class="small fw-semibold mt-2 text-primary">' + (envio.estado === 'hacia_origen' ?
+                        'Paquete retirado. Dirígete al punto de entrega.' : 'Al llegar a la recogida, registra una foto del paquete.') + '</div>'}
             </div>`;
         } else {
             html += '<div class="amo-empty py-3">Sin envío asignado en este momento.</div>';
         }
         el.innerHTML = html;
-        el.querySelector('[data-confirmar-entrega]')?.addEventListener('click', async (e) => {
-            const id = e.target.closest('[data-confirmar-entrega]').dataset.confirmarEntrega;
+        el.querySelector('[data-retiro]')?.addEventListener('click', () => retiro.showModal());
+        const entregar = el.querySelector('[data-entregar]');
+        if (entregar) entregar.onclick = async () => {
+            entregar.disabled = true;
+            entregar.textContent = 'Confirmando…';
             try {
-                await AMO.call('envio:entregar', { envioId: id });
-                AMO.toast({ titulo: 'Entrega confirmada', mensaje: 'El vehículo quedó libre para un nuevo envío.', nivel: 'exito' });
+                const res = await AMO.socket.timeout(10000).emitWithAck('envio:entregar', { envioId: entregar.dataset.entregar });
+                if (!res?.ok) throw Error(res?.error || 'No se pudo confirmar la entrega.');
+                AMO.toast({ titulo: 'Entrega confirmada', mensaje: 'El cliente fue notificado.', nivel: 'exito' });
             } catch (err) {
-                AMO.toast({ titulo: 'No se pudo confirmar', mensaje: err.message, nivel: 'peligro' });
+                entregar.disabled = false;
+                entregar.textContent = 'Marcar como entregado';
+                AMO.toast({ titulo: 'No se pudo confirmar', mensaje: err.message === 'operation has timed out' ? 'Sin respuesta. Inténtalo de nuevo.' : err.message, nivel: 'peligro' });
             }
-        });
+        };
     }
 
     function renderMisNovedades() {
@@ -565,7 +669,11 @@
         });
         AMO.socket.on('envio:actualizado', () => renderChoferInfo());
         AMO.socket.on('vehiculo:liberado', ({ vehicleId }) => {
-            if (AMO.state.choferes[AMO.state.usuario.choferId]?.vehicleId === vehicleId) choferRouteLayer?.remove();
+            if (AMO.state.choferes[AMO.state.usuario.choferId]?.vehicleId === vehicleId) {
+                choferCapas[vehicleId]?.remove();
+                delete choferCapas[vehicleId];
+                choferRutaPintada = null;
+            }
         });
         AMO.socket.on('novedad:actualizada', (n) => {
             const i = AMO.state.novedades.findIndex(x => x.id === n.id);

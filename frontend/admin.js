@@ -75,7 +75,7 @@
         tbody.innerHTML = items.map(v => {
             const estado = (AMO.state.vehicleStatuses[v.id] || {}).estado || (AMO.state.lockedVehicles[v.id] ? 'reservado' : 'disponible');
             const badge = { disponible: 'b-green', reservado: 'b-amber', en_ruta: 'b-blue', entregado: 'b-slate' }[estado] || 'b-slate';
-            const puedeLiberar = estado === 'entregado';
+            const puedeLiberar = ['reservado', 'en_ruta', 'entregado'].includes(estado);
             const clienteReserva = AMO.state.clientes[AMO.state.lockedVehicles[v.id]?.clienteId]?.nombre;
             const detalle = estado === 'reservado' ? `Reservado${clienteReserva ? ' por ' + clienteReserva : ''}` : estado.replace(/_/g, ' ');
             return `<tr>
@@ -84,17 +84,8 @@
                 <td class="text-end">
                    <button class="btn btn-sm btn-light border me-1" data-editar-vehiculo="${v.id}" title="Editar vehículo"><i class="bi bi-pencil"></i></button>
                    <button class="btn btn-sm btn-light border text-danger" data-eliminar-vehiculo="${v.id}" title="Eliminar vehículo"><i class="bi bi-trash"></i></button>
-                   ${puedeLiberar ? `
-    <button
-        type="button"
-        class="btn btn-sm btn-success me-1"
-        data-liberar-vehiculo="${v.id}"
-        title="Liberar vehículo entregado">
-
-        <i class="bi bi-unlock me-1"></i>
-        Liberar
-    </button>
-` : ''}  </td>
+                   ${puedeLiberar ? `<button type="button" class="btn btn-sm btn-outline-warning ms-1" data-liberar-vehiculo="${v.id}" title="Liberar vehículo"><i class="bi bi-unlock"></i></button>` : ''}
+                </td>
             </tr>`;
         }).join('');
         tbody.querySelectorAll('[data-editar-vehiculo]').forEach(b => b.addEventListener('click', () => abrirFormVehiculo(b.dataset.editarVehiculo)));
@@ -105,7 +96,7 @@
         }));
         tbody.querySelectorAll('[data-liberar-vehiculo]').forEach(b => b.addEventListener('click', async () => {
             if (!AMO.confirmar('¿Liberar este vehículo a la fuerza? Si tenía un envío activo, se cancelará y se le avisará al cliente.')) return;
-            try { await AMO.call('vehiculo:forzar_liberar', { vehicleId: b.dataset.liberarVehiculo }); AMO.toast({ titulo: 'Vehículo liberado', mensaje: '', nivel: 'exito' }); }
+            try { const r = await AMO.call('vehiculo:forzar_liberar', { vehicleId: b.dataset.liberarVehiculo }); AMO.toast({ titulo: r?.message || 'Vehículo liberado', mensaje: '', nivel: 'exito' }); }
             catch (e) { AMO.toast({ titulo: 'No se pudo liberar', mensaje: e.message, nivel: 'peligro' }); }
         }));
     }
@@ -117,13 +108,14 @@
             textoOk: v ? 'Guardar cambios' : 'Crear vehículo',
             valores: v || { tipo: 'Camioneta', capacidadKg: 1000 },
             campos: [
-                { id: 'placa', label: 'Placa', required: true, placeholder: 'Ej. PBA-1234' },
-                { id: 'marca', label: 'Marca' },
-                { id: 'modelo', label: 'Modelo' },
-                { id: 'tipo', label: 'Tipo', type: 'select', opciones: ['Moto', 'Camioneta', 'Furgoneta', 'Camión'].map(t => ({ value: t, label: t })) },
-                { id: 'capacidadKg', label: 'Capacidad (kg)', type: 'number' }
+                { id: 'placa', label: 'Placa', required: true, placeholder: 'Ej. PBA-1234', ...AMO.reglas.placa },
+                { id: 'marca', label: 'Marca', required: true, minlength: 2, maxlength: 40, placeholder: 'Ej. Chevrolet' },
+                { id: 'modelo', label: 'Modelo', required: true, minlength: 1, maxlength: 40, placeholder: 'Ej. NHR' },
+                { id: 'tipo', label: 'Tipo', type: 'select', required: true, opciones: ['Moto', 'Camioneta', 'Furgoneta', 'Camión'].map(t => ({ value: t, label: t })) },
+                { id: 'capacidadKg', label: 'Capacidad (kg)', type: 'number', required: true, min: 50, max: 30000, step: 1, ayuda: 'Entre 50 y 30 000 kg.' }
             ],
             onSubmit: async (datos) => {
+                datos.placa = datos.placa.toUpperCase();
                 if (v) await AMO.call('vehiculo:editar', { id: v.id, ...datos });
                 else await AMO.call('vehiculo:crear', datos);
                 AMO.toast({ titulo: v ? 'Vehículo actualizado' : 'Vehículo creado', mensaje: datos.placa, nivel: 'exito' });
@@ -158,17 +150,20 @@
             textoOk: c ? 'Guardar cambios' : 'Crear chofer',
             valores: c || {},
             campos: [
-                { id: 'nombre', label: 'Nombre completo', required: true },
-                { id: 'cedula', label: 'Cédula' },
-                { id: 'licencia', label: 'Licencia de conducir' },
-                { id: 'telefono', label: 'Teléfono' },
+                { id: 'nombre', label: 'Nombre completo', required: true, ...AMO.reglas.nombre },
+                { id: 'cedula', label: 'Cédula', required: true, ...AMO.reglas.cedula, validar: AMO.validarCedula },
+                { id: 'licencia', label: 'Tipo de licencia', type: 'select', required: true, placeholder: 'Selecciona', opciones: ['A', 'A1', 'B', 'C', 'C1', 'D', 'D1', 'E', 'E1', 'F', 'G'].map(t => ({ value: t, label: 'Tipo ' + t })) },
+                { id: 'telefono', label: 'Teléfono', placeholder: 'Ej. 0991234567', ...AMO.reglas.telefono },
                 { id: 'vehicleId', label: 'Vehículo asignado', type: 'select', placeholder: 'Sin asignar', opciones: vehiculosLibres.map(v => ({ value: v.id, label: `${v.id} · ${v.placa}` })) },
                 ...(c ? [] : [
-                    { id: 'username', label: 'Usuario de acceso (opcional)' },
-                    { id: 'password', label: 'Contraseña', type: 'password' }
+                    { id: 'username', label: 'Usuario de acceso (opcional)', ...AMO.reglas.usuario,
+                        validar: (u, d) => d.password && !u ? 'Ingresa el usuario.' : '' },
+                    { id: 'password', label: 'Contraseña', type: 'password', ...AMO.reglas.contrasena,
+                        validar: (p, d) => AMO.validarContrasena(p) },
                 ])
             ],
             onSubmit: async (datos) => {
+                if (!c && Boolean(datos.username) !== Boolean(datos.password)) throw Error('Ingresa usuario y contraseña, o deja ambos vacíos.');
                 if (c) await AMO.call('chofer:editar', { id: c.id, ...datos });
                 else await AMO.call('chofer:crear', datos);
                 AMO.toast({ titulo: c ? 'Chofer actualizado' : 'Chofer creado', mensaje: datos.nombre, nivel: 'exito' });
@@ -201,15 +196,18 @@
             textoOk: c ? 'Guardar cambios' : 'Crear cliente',
             valores: c || {},
             campos: [
-                { id: 'nombre', label: 'Nombre del contacto', required: true },
-                { id: 'empresa', label: 'Empresa' },
-                { id: 'telefono', label: 'Teléfono' },
+                { id: 'nombre', label: 'Nombre del contacto', required: true, ...AMO.reglas.nombre },
+                { id: 'empresa', label: 'Empresa', minlength: 2, maxlength: 80 },
+                { id: 'telefono', label: 'Teléfono', placeholder: 'Ej. 0991234567', ...AMO.reglas.telefono },
                 ...(c ? [] : [
-                    { id: 'username', label: 'Usuario de acceso (opcional)' },
-                    { id: 'password', label: 'Contraseña', type: 'password' }
+                    { id: 'username', label: 'Usuario de acceso (opcional)', ...AMO.reglas.usuario,
+                        validar: (u, d) => d.password && !u ? 'Ingresa el usuario.' : '' },
+                    { id: 'password', label: 'Contraseña', type: 'password', ...AMO.reglas.contrasena,
+                        validar: (p, d) => AMO.validarContrasena(p) },
                 ])
             ],
             onSubmit: async (datos) => {
+                if (!c && Boolean(datos.username) !== Boolean(datos.password)) throw Error('Ingresa usuario y contraseña, o deja ambos vacíos.');
                 if (c) await AMO.call('cliente:editar', { id: c.id, ...datos });
                 else await AMO.call('cliente:crear', datos);
                 AMO.toast({ titulo: c ? 'Cliente actualizado' : 'Cliente creado', mensaje: datos.nombre, nivel: 'exito' });
@@ -219,31 +217,51 @@
     document.getElementById('btnNuevoCliente')?.addEventListener('click', () => abrirFormCliente(null));
 
     // ---------------- Rutas ----------------
+    const ESTADOS_RUTA = { planificada: ['Planificada', 'b-blue'], en_curso: ['En curso', 'b-amber'], completada: ['Completada', 'b-green'], cancelada: ['Cancelada', 'b-slate'] };
     function renderRutas() {
         const tbody = document.getElementById('tablaRutas');
         const items = Object.values(AMO.state.rutas);
-        if (!items.length) { tbody.innerHTML = '<tr><td colspan="5" class="amo-empty">Sin rutas planificadas</td></tr>'; return; }
-        tbody.innerHTML = items.map(r => `<tr>
+        if (!items.length) { tbody.innerHTML = '<tr><td colspan="6" class="amo-empty">Sin rutas planificadas</td></tr>'; return; }
+        tbody.innerHTML = items.map(r => {
+            const [texto, badge] = ESTADOS_RUTA[r.estado] || [r.estado, 'b-slate'];
+            return `<tr>
             <td><b>${AMO.esc(r.nombre)}</b></td><td>${AMO.esc(r.origen)} → ${AMO.esc(r.destino)}</td>
             <td>${r.vehicleId ? AMO.esc(r.vehicleId) : '-'}</td><td>${r.choferId ? AMO.esc(AMO.state.choferes[r.choferId]?.nombre || r.choferId) : '-'}</td>
-            <td><span class="amo-badge b-blue">${AMO.esc(r.estado)}</span></td>
-        </tr>`).join('');
+            <td><span class="amo-badge ${badge}">${AMO.esc(texto)}</span></td>
+            <td class="text-end"><button class="btn btn-sm btn-light border me-1" data-editar-ruta="${r.id}" title="Editar ruta"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-light border text-danger" data-eliminar-ruta="${r.id}" title="Eliminar ruta"><i class="bi bi-trash"></i></button></td>
+        </tr>`;
+        }).join('');
+        tbody.querySelectorAll('[data-editar-ruta]').forEach(b => b.addEventListener('click', () => abrirFormRuta(b.dataset.editarRuta)));
+        tbody.querySelectorAll('[data-eliminar-ruta]').forEach(b => b.addEventListener('click', async () => {
+            if (!AMO.confirmar('¿Eliminar esta ruta?')) return;
+            try { await AMO.call('ruta:eliminar', { id: b.dataset.eliminarRuta }); AMO.toast({ titulo: 'Ruta eliminada', mensaje: '', nivel: 'exito' }); }
+            catch (e) { AMO.toast({ titulo: 'No se pudo eliminar', mensaje: e.message, nivel: 'peligro' }); }
+        }));
     }
 
-    document.getElementById('btnNuevaRuta')?.addEventListener('click', () => {
+    function abrirFormRuta(id) {
+        const r = id ? AMO.state.rutas[id] : null;
         AMO.modalForm({
-            titulo: 'Nueva ruta',
-            textoOk: 'Crear ruta',
+            titulo: r ? `Editar ${r.nombre}` : 'Nueva ruta',
+            textoOk: r ? 'Guardar cambios' : 'Crear ruta',
+            valores: r || {},
             campos: [
-                { id: 'nombre', label: 'Nombre de la ruta', required: true },
-                { id: 'origen', label: 'Origen' },
-                { id: 'destino', label: 'Destino' },
+                { id: 'nombre', label: 'Nombre de la ruta', required: true, minlength: 3, maxlength: 60, placeholder: 'Ej. Norte - Centro' },
+                { id: 'origen', label: 'Origen', required: true, minlength: 3, maxlength: 120, placeholder: 'Ej. Bodega Central' },
+                { id: 'destino', label: 'Destino', required: true, minlength: 3, maxlength: 120,
+                    validar: (d, datos) => datos.origen && d.toLowerCase() === datos.origen.trim().toLowerCase() ? 'El destino debe ser distinto del origen.' : '' },
                 { id: 'vehicleId', label: 'Vehículo', type: 'select', placeholder: 'Sin asignar', opciones: Object.values(AMO.state.vehiculosInfo).map(v => ({ value: v.id, label: `${v.id} · ${v.placa}` })) },
-                { id: 'choferId', label: 'Chofer', type: 'select', placeholder: 'Sin asignar', opciones: Object.values(AMO.state.choferes).map(c => ({ value: c.id, label: c.nombre })) }
+                { id: 'choferId', label: 'Chofer', type: 'select', placeholder: 'Sin asignar', opciones: Object.values(AMO.state.choferes).map(c => ({ value: c.id, label: c.nombre })) },
+                ...(r ? [{ id: 'estado', label: 'Estado', type: 'select', required: true, opciones: Object.entries(ESTADOS_RUTA).map(([value, [label]]) => ({ value, label })) }] : [])
             ],
-            onSubmit: async (datos) => { await AMO.call('ruta:crear', datos); AMO.toast({ titulo: 'Ruta creada', mensaje: datos.nombre, nivel: 'exito' }); }
+            onSubmit: async (datos) => {
+                if (r) await AMO.call('ruta:editar', { id: r.id, ...datos });
+                else await AMO.call('ruta:crear', datos);
+                AMO.toast({ titulo: r ? 'Ruta actualizada' : 'Ruta creada', mensaje: datos.nombre, nivel: 'exito' });
+            }
         });
-    });
+    }
+    document.getElementById('btnNuevaRuta')?.addEventListener('click', () => abrirFormRuta(null));
 
     // ---------------- Envíos activos (admin) ----------------
     function renderEnviosAdmin() {
@@ -260,7 +278,8 @@
         }).join('');
         tbody.querySelectorAll('[data-liberar]').forEach(b => b.addEventListener('click', async () => {
             if (!AMO.confirmar('¿Forzar la liberación de este vehículo? El envío quedará cancelado.')) return;
-            await AMO.call('vehiculo:forzar_liberar', { vehicleId: b.dataset.liberar });
+            try { await AMO.call('vehiculo:forzar_liberar', { vehicleId: b.dataset.liberar }); AMO.toast({ titulo: 'Vehículo liberado', mensaje: 'El envío fue cancelado.', nivel: 'exito' }); }
+            catch (e) { AMO.toast({ titulo: 'No se pudo liberar', mensaje: e.message, nivel: 'peligro' }); }
         }));
     }
 
@@ -324,8 +343,8 @@
             textoOk: 'Enviar respuesta',
             valores: { estado: 'en_revision' },
             campos: [
-                { id: 'estado', label: 'Estado', type: 'select', opciones: [{ value: 'en_revision', label: 'En revisión' }, { value: 'resuelta', label: 'Resuelta' }] },
-                { id: 'respuesta', label: 'Respuesta / instrucciones', type: 'textarea', required: true }
+                { id: 'estado', label: 'Estado', type: 'select', required: true, opciones: [{ value: 'en_revision', label: 'En revisión' }, { value: 'resuelta', label: 'Resuelta' }] },
+                { id: 'respuesta', label: 'Respuesta / instrucciones', required: true, minlength: 3, maxlength: 500 }
             ],
             onSubmit: async (datos) => { await AMO.call('incidencia:responder', { id, ...datos }); AMO.toast({ titulo: 'Respuesta enviada', mensaje: '', nivel: 'exito' }); }
         });
@@ -379,6 +398,8 @@
         AMO.socket.on('chofer:actualizado', (c) => { AMO.state.choferes[c.id] = c; renderChoferes(); });
         AMO.socket.on('chofer:eliminado', ({ id }) => { delete AMO.state.choferes[id]; renderChoferes(); });
         AMO.socket.on('ruta:creada', (r) => { AMO.state.rutas[r.id] = r; renderRutas(); });
+        AMO.socket.on('ruta:actualizada', (r) => { AMO.state.rutas[r.id] = r; renderRutas(); });
+        AMO.socket.on('ruta:eliminada', ({ id }) => { delete AMO.state.rutas[id]; renderRutas(); });
         AMO.socket.on('envio:creado', (e) => { AMO.state.envios[e.id] = e; renderEnviosAdmin(); renderMonitoreo(); });
         AMO.socket.on('envio:actualizado', (e) => { AMO.state.envios[e.id] = e; renderEnviosAdmin(); renderHistorial(); renderMonitoreo(); });
         AMO.socket.on('novedad:nueva', (n) => { AMO.state.novedades.push(n); renderNovedades(); actualizarBadgeNovedades(); pushAlert(`Novedad de ${n.choferNombre}: ${n.descripcion}`); });

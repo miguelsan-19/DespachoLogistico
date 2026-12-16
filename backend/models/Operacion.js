@@ -24,10 +24,4 @@ const Incidencia = modelo('Incidencia', 'incidencias', {
     respuesta: String, timestamp: Number, respondidaEn: Number
 });
 
-const Notificacion = modelo('Notificacion', 'notificaciones', {
-    para: { type: String, required: true, index: true }, tipo: String, nivel: String,
-    titulo: String, mensaje: String, data: mongoose.Schema.Types.Mixed,
-    leida: { type: Boolean, default: false }, timestamp: Number
-});
-
-module.exports = { Vehiculo, Ruta, Incidencia, Notificacion };
+module.exports = { Vehiculo, Ruta, Incidencia };

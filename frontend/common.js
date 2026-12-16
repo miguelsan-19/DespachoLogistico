@@ -51,14 +51,20 @@ AMO.toast = ({ titulo, mensaje, nivel = 'info' }) => {
 AMO.modalForm = ({ titulo, campos, valores = {}, textoOk = 'Guardar', onSubmit }) => {
     const backdrop = document.createElement('div');
     backdrop.className = 'amo-modal-backdrop';
+    // Atributos HTML de validación: required, pattern, min, max, minlength, maxlength, step.
+    const reglas = c => ['pattern', 'min', 'max', 'minlength', 'maxlength', 'step']
+        .filter(k => c[k] !== undefined).map(k => `${k}="${AMO.esc(c[k])}"`).join(' ') +
+        (c.required ? ' required' : '') + (c.mensaje ? ` title="${AMO.esc(c.mensaje)}"` : '');
+    const ayuda = c => c.ayuda ? `<div class="form-text">${AMO.esc(c.ayuda)}</div>` : '';
+    const etiqueta = c => `<label class="form-label small fw-semibold">${c.label}${c.required ? ' <span class="text-danger">*</span>' : ''}</label>`;
     const camposHtml = campos.map(c => {
         const val = AMO.esc(valores[c.id] ?? '');
         if (c.type === 'select') {
             const opts = c.opciones.map(o => `<option value="${AMO.esc(o.value)}" ${String(valores[c.id]) === String(o.value) ? 'selected' : ''}>${AMO.esc(o.label)}</option>`).join('');
-            return `<div class="mb-3"><label class="form-label small fw-semibold">${c.label}</label><select class="form-select" name="${c.id}" ${c.required ? 'required' : ''}>${c.placeholder ? `<option value="">${AMO.esc(c.placeholder)}</option>` : ''}${opts}</select></div>`;
+            return `<div class="mb-3">${etiqueta(c)}<select class="form-select" name="${c.id}" ${reglas(c)}>${c.placeholder ? `<option value="">${AMO.esc(c.placeholder)}</option>` : ''}${opts}</select><div class="invalid-feedback"></div>${ayuda(c)}</div>`;
         }
         if (c.type === 'custom') return `<div class="mb-3" data-custom="${c.id}"><label class="form-label small fw-semibold">${c.label}</label><div class="amo-pick-grid" data-pick="${c.id}"></div><input type="hidden" name="${c.id}" value="${val}"></div>`;
-        return `<div class="mb-3"><label class="form-label small fw-semibold">${c.label}</label><input type="${c.type || 'text'}" class="form-control" name="${c.id}" value="${val}" placeholder="${AMO.esc(c.placeholder || '')}" ${c.required ? 'required' : ''}></div>`;
+        return `<div class="mb-3">${etiqueta(c)}<input type="${c.type || 'text'}" class="form-control" name="${c.id}" value="${val}" placeholder="${AMO.esc(c.placeholder || '')}" ${reglas(c)}><div class="invalid-feedback"></div>${ayuda(c)}</div>`;
     }).join('');
     backdrop.innerHTML = `
         <div class="amo-modal">
@@ -91,10 +97,39 @@ AMO.modalForm = ({ titulo, campos, valores = {}, textoOk = 'Guardar', onSubmit }
     });
 
     const form = backdrop.querySelector('form');
+    form.noValidate = true; // mostramos nuestros propios mensajes
+    // Validación del lado del cliente: reglas HTML + validador propio de cada campo.
+    const validarCampo = (input) => {
+        const c = campos.find(x => x.id === input.name);
+        if (!c) return true;
+        input.value = input.type === 'password' ? input.value : input.value.trimStart();
+        let msg = '';
+        const v = input.validity;
+        if (v.valueMissing) msg = `${c.label} es obligatorio.`;
+        else if (v.patternMismatch) msg = c.mensaje || `${c.label} no tiene el formato correcto.`;
+        else if (v.tooShort || (c.minlength && input.value && input.value.trim().length < c.minlength)) msg = `${c.label}: mínimo ${c.minlength} caracteres.`;
+        else if (v.tooLong || (c.maxlength && input.value.length > c.maxlength)) msg = `${c.label}: máximo ${c.maxlength} caracteres.`;
+        else if (v.rangeUnderflow) msg = `${c.label}: el mínimo es ${c.min}.`;
+        else if (v.rangeOverflow) msg = `${c.label}: el máximo es ${c.max}.`;
+        else if (v.badInput || v.stepMismatch || v.typeMismatch) msg = `${c.label} no es válido.`;
+        else if (c.validar && input.value) msg = c.validar(input.value.trim(), Object.fromEntries(new FormData(form).entries())) || '';
+        input.setCustomValidity(msg);
+        input.classList.toggle('is-invalid', Boolean(msg));
+        const fb = input.parentElement.querySelector('.invalid-feedback');
+        if (fb) fb.textContent = msg;
+        return !msg;
+    };
+    form.querySelectorAll('input:not([type=hidden]), select').forEach(i => {
+        i.addEventListener('blur', () => validarCampo(i));
+        i.addEventListener('input', () => { if (i.classList.contains('is-invalid')) validarCampo(i); });
+    });
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const inputs = [...form.querySelectorAll('input:not([type=hidden]), select')];
+        const validos = inputs.map(validarCampo);
+        if (validos.includes(false)) { inputs[validos.indexOf(false)].focus(); return; }
         const fd = new FormData(form);
-        const datos = Object.fromEntries(fd.entries());
+        const datos = Object.fromEntries([...fd.entries()].map(([k, v]) => [k, typeof v === 'string' && k !== 'password' ? v.trim() : v]));
         const btn = form.querySelector('button[type=submit]');
         btn.disabled = true;
         const errBox = form.querySelector('[data-error]');
@@ -111,6 +146,26 @@ AMO.modalForm = ({ titulo, campos, valores = {}, textoOk = 'Guardar', onSubmit }
 };
 
 AMO.confirmar = (mensaje) => window.confirm(mensaje);
+
+// ---------------- Reglas de validación (iguales a backend/validacion.js) ----------------
+AMO.reglas = {
+    nombre: { pattern: "[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .\\-]+", minlength: 3, maxlength: 80, mensaje: 'Solo letras y espacios (3 a 80).' },
+    placa: { pattern: '[A-Za-z]{3}-[0-9]{3,4}', maxlength: 8, mensaje: 'Formato ABC-1234 (3 letras, guion y 3 o 4 dígitos).' },
+    telefono: { pattern: '0[0-9]{8,9}', maxlength: 10, mensaje: 'Empieza con 0: 9 dígitos (fijo) o 10 (celular).' },
+    cedula: { pattern: '[0-9]{10}', maxlength: 10, mensaje: 'La cédula tiene 10 dígitos.' },
+    usuario: { pattern: '[a-z0-9._@\\-]{3,60}', maxlength: 60, mensaje: 'Minúsculas, números y . _ @ - (3 a 60).' },
+    contrasena: { minlength: 8, maxlength: 72, mensaje: 'Mínimo 8 caracteres, con letras y números.' }
+};
+AMO.validarCedula = (c) => {
+    if (!/^\d{10}$/.test(c)) return 'La cédula debe tener 10 dígitos.';
+    const prov = Number(c.slice(0, 2));
+    if (!((prov >= 1 && prov <= 24) || prov === 30) || Number(c[2]) > 5) return 'No es una cédula ecuatoriana válida.';
+    let suma = 0;
+    for (let i = 0; i < 9; i++) { let d = Number(c[i]) * (i % 2 === 0 ? 2 : 1); if (d > 9) d -= 9; suma += d; }
+    return (10 - (suma % 10)) % 10 === Number(c[9]) ? '' : 'Cédula inválida (dígito verificador incorrecto).';
+};
+AMO.validarContrasena = (p) => p.length < 8 ? 'Mínimo 8 caracteres.' :
+    (!/[A-Za-zÁÉÍÓÚÑáéíóúñ]/.test(p) || !/\d/.test(p)) ? 'Debe combinar letras y números.' : '';
 
 // ---------------- Modal genérico (no-formulario): para mostrar mapas, detalle, etc. ----------------
 AMO.modalCustom = ({ titulo, render, size }) => {
@@ -157,7 +212,7 @@ AMO.iconoVehiculo = (id) => L.divIcon({
     iconAnchor: [15, 15]
 });
 AMO.badgeEstado = (status) => {
-    const map = { detenido: 'b-slate', en_movimiento: 'b-blue', hacia_pedido: 'b-blue', recogiendo_pedido: 'b-amber', hacia_origen: 'b-blue', entregado: 'b-green', parada_no_programada: 'b-red', desconexion: 'b-red' };
+    const map = { detenido: 'b-slate', en_movimiento: 'b-blue', hacia_pedido: 'b-blue', recogiendo_pedido: 'b-amber', hacia_origen: 'b-blue', entregando_pedido: 'b-amber', entregado: 'b-green', parada_no_programada: 'b-red', desconexion: 'b-red' };
     return map[status] || 'b-slate';
 };
 

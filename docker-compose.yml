@@ -1,0 +1,110 @@
+# Despacho logístico en contenedores: un servicio por contenedor y una base de datos por servicio.
+# Uso:  docker compose up --build      (panel en http://localhost:3000)
+# La configuración (JWT_SECRET, DEMO, GOOGLE_*) se lee de backend/.env; MONGO_URI se ignora aquí.
+
+x-servicio: &servicio
+  image: despacho-logistico
+  build: .
+  restart: unless-stopped
+  env_file:
+    - path: ${ENV_FILE:-./backend/.env}
+      required: false
+  volumes:
+    - logs:/app/backend/logs
+
+x-mongo: &mongo
+  image: mongo:latest
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+    interval: 5s
+    timeout: 5s
+    retries: 20
+
+services:
+  # --- Bases de datos: solo se publican en 127.0.0.1 para herramientas como Compass ---
+  mongo-auth:
+    <<: *mongo
+    ports: ["127.0.0.1:27018:27017"]   # solo desde tu equipo (Compass)
+    volumes: [mongo-auth:/data/db]
+  mongo-core:
+    <<: *mongo
+    ports: ["127.0.0.1:27019:27017"]   # solo desde tu equipo (Compass)
+    volumes: [mongo-core:/data/db]
+  mongo-avisos:
+    <<: *mongo
+    ports: ["127.0.0.1:27020:27017"]   # solo desde tu equipo (Compass)
+    volumes: [mongo-avisos:/data/db]
+
+  # --- Servicios ---
+  gateway:
+    <<: *servicio
+    command: node services/gateway.js
+    ports:
+      - "${PUERTO:-3000}:3000"
+    environment:
+      SERVICIO: gateway
+      PORT: 3000
+      CORE_HOST: principal
+      CORE_PORT: 3001
+      AUTH_HOST: auth
+      AUTH_PORT: 3002
+    depends_on: [principal, auth]
+
+  auth:
+    <<: *servicio
+    command: node services/auth.js
+    environment:
+      SERVICIO: auth
+      HOST: 0.0.0.0
+      AUTH_PORT: 3002
+      MONGO_URI: mongodb://mongo-auth:27017/despacho_auth
+      CORE_URL: http://principal:3001
+    depends_on:
+      mongo-auth: { condition: service_healthy }
+
+  notificaciones:
+    <<: *servicio
+    command: node services/notificaciones.js
+    environment:
+      SERVICIO: notificaciones
+      HOST: 0.0.0.0
+      NOTIF_PORT: 3003
+      MONGO_URI: mongodb://mongo-avisos:27017/despacho_avisos
+      CORE_URL: http://principal:3001
+    depends_on:
+      mongo-avisos: { condition: service_healthy }
+
+  principal:
+    <<: *servicio
+    command: node server.js
+    environment:
+      SERVICIO: principal
+      HOST: 0.0.0.0
+      PORT: 3001
+      AUTH_EXTERNO: "true"
+      AUTH_URL: http://auth:3002
+      NOTIF_URL: http://notificaciones:3003
+      MONGO_URI: mongodb://mongo-core:27017/despacho_core
+      GATEWAY_PORT: 41234
+      SIMULADOR: "false"
+      SIMULATOR_HOST: simulador
+      SIMULATOR_PORT: 41235
+    depends_on:
+      mongo-core: { condition: service_healthy }
+
+  simulador:
+    <<: *servicio
+    command: node /app/simulator/fleet-simulator.js
+    environment:
+      SERVICIO: simulador
+      GATEWAY_HOST: principal
+      GATEWAY_PORT: 41234
+      SIMULATOR_PORT: 41235
+    depends_on: [principal]
+
+volumes:
+  logs:
+  mongo-auth:
+  mongo-core:
+  mongo-avisos:

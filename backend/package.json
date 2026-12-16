@@ -5,6 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "start:micro": "node services/iniciar.js",
     "logs": "node utils/logReader.js",
     "mongo": "node -e \"require('node:fs').mkdirSync('.mongo-data',{recursive:true})\" && mongod --dbpath .mongo-data --bind_ip 127.0.0.1",
     "test": "node --test test/*.test.js ../simulator/movement.test.js"
@@ -13,6 +14,7 @@
     "bcryptjs": "^3.0.3",
     "cookie": "^0.7.2",
     "express": "^4.19.2",
+    "jpeg-js": "^0.4.4",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.13.4",
     "morgan": "^1.12.1",

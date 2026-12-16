@@ -32,7 +32,7 @@ test('Migración, escritura y recarga de la operación en dos arranques', { time
     });
     async function iniciar() {
         server = spawn(process.execPath, [require.resolve('../server')], {
-            env: { ...process.env, DEMO: 'true', PORT: '0', MONGO_URI: uri, GATEWAY_PORT: '0',
+            env: { ...process.env, DEMO: 'true', SIMULADOR: 'false', PORT: '0', MONGO_URI: uri, GATEWAY_PORT: '0',
                 JWT_SECRET: jwtSecret, SIMULATOR_PORT: String(udp.address().port), SIMULATOR_HOST: '127.0.0.1' },
             windowsHide: true
         });
@@ -53,22 +53,31 @@ test('Migración, escritura y recarga de la operación en dos arranques', { time
     }
 
     const contrasena = await bcrypt.hash('clave-anterior', 4);
-    await db.collection('usuarios').insertOne({ _id: 'C42', nombre: 'Cuenta anterior', empresa: 'Prueba',
-        username: 'anterior', contrasena, rol: 'cliente', version: 0 });
+    // Base anterior a la separación: el nombre estaba solo en la ficha.
+    await db.collection('usuarios').insertOne({ _id: 'C42', username: 'anterior', contrasena, rol: 'cliente', version: 0 });
+    await db.collection('clientes').insertOne({ usuarioId: 'C42', nombre: 'Cuenta anterior', empresa: 'Prueba' });
     await iniciar();
     const cliente = await entrar('anterior','clave-anterior');
     assert.equal(cliente.estado.usuario.nombre, 'Cuenta anterior');
     const admin = await entrar('admin','admin123');
     const chofer = await entrar('carlos','1234');
-    const { vehiculo } = await admin.llamar('vehiculo:crear', { placa: 'PQR-123' });
+    // Datos inválidos: se rechazan con un mensaje claro.
+    assert.match((await admin.llamar('vehiculo:crear', { placa: 'PQR123' })).error, /placa/);
+    assert.match((await admin.llamar('vehiculo:crear', { placa: 'PQR-123', marca: 'Kia', modelo: 'K', tipo: 'Avión', capacidadKg: 900 })).error, /tipo/);
+    const { vehiculo } = await admin.llamar('vehiculo:crear', { placa: 'pqr-123', marca: 'Kia', modelo: 'K2700', tipo: 'Moto', capacidadKg: 900 });
+    assert.equal(vehiculo.placa, 'PQR-123');
     assert.ok(vehiculo);
     await admin.llamar('vehiculo:editar', { id: vehiculo.id, marca: 'Prueba' });
     const { chofer: alta } = await admin.llamar('chofer:crear', {
-        nombre: 'Moto', username: 'moto', password: 'prueba001', vehicleId: vehiculo.id, licencia: 'X1'
+        nombre: 'Moto', cedula: '1700000001', username: 'moto', password: 'prueba001', vehicleId: vehiculo.id, licencia: 'A'
     });
+    assert.match((await admin.llamar('chofer:crear', { nombre: 'Otro', cedula: '1700000002', licencia: 'B' })).error, /cédula/i);
     assert.ok(alta);
     await admin.llamar('cliente:editar', { id: 'C42', empresa: 'Nueva' });
-    const { ruta } = await admin.llamar('ruta:crear', { nombre: 'Norte', vehicleId: vehiculo.id, choferId: alta.id });
+    assert.match((await admin.llamar('ruta:crear', { nombre: 'Sur', origen: 'Quito', destino: 'quito' })).error, /distintos/);
+    const { ruta } = await admin.llamar('ruta:crear', { nombre: 'Norte', origen: 'Bodega', destino: 'Carcelén', vehicleId: vehiculo.id, choferId: alta.id });
+    assert.equal((await admin.llamar('ruta:editar', { id: ruta.id, estado: 'en_curso' })).ruta.estado, 'en_curso');
+    assert.match((await admin.llamar('ruta:eliminar', { id: ruta.id })).error, /en curso/);
     const { novedad } = await chofer.llamar('novedad:reportar', { tipo: 'trafico', descripcion: 'Desvío' });
     await admin.llamar('incidencia:responder', { id: novedad.id, respuesta: 'Recibido' });
     const aviso = await db.collection('notificaciones').findOne({ para: 'rol:admin' });
@@ -81,12 +90,12 @@ test('Migración, escritura y recarga de la operación en dos arranques', { time
     const estado = nuevo.estado;
     assert.equal(estado.clientes.C42.empresa, 'Nueva');
     assert.equal(estado.vehiculosInfo[vehiculo.id].marca, 'Prueba');
-    assert.equal(estado.choferes[alta.id].licencia, 'X1');
+    assert.equal(estado.choferes[alta.id].licencia, 'A');
     assert.equal(estado.rutas[ruta.id].nombre, 'Norte');
     assert.equal(estado.novedades[0].respuesta, 'Recibido');
     assert.equal(estado.notificaciones[0].leida, true);
     assert.equal((await entrar('moto','prueba001')).estado.usuario.choferId, alta.id);
-    assert.equal(await db.collection('administradores').countDocuments(), 1);
+    assert.equal((await db.collection('usuarios').findOne({ _id: 'C42' })).nombre, 'Cuenta anterior');
     assert.equal(await db.collection('clientes').countDocuments({ usuarioId: 'C42' }), 1);
     const anterior = await db.collection('usuarios').findOne({ _id: 'C42' });
     assert.equal(anterior.contrasena, contrasena);

@@ -7,12 +7,12 @@ function prepareLeg(points) {
         distances.push(distances[i - 1] + meters);
     }
     const length = distances.at(-1);
-    // Tiempo acelerado para la demostraci?n.
+    // Tiempo acelerado para la demostración.
     return { points, distances, ticks: Math.max(1, Math.min(30, Math.ceil(length / 50))) };
 }
 
 function advance(route, interval) {
-    if (route.pause && --route.pause === 0) {
+    if (route.leg === 0 && route.recogidaConfirmada && route.tick >= route.legs[0].ticks) {
         route.leg = 1;
         route.tick = 0;
     }
@@ -20,10 +20,9 @@ function advance(route, interval) {
     const { points, distances, ticks } = route.legs[leg];
     const length = distances.at(-1);
     if (route.tick >= ticks) {
-        if (!leg && !route.pause) route.pause = 2;
         const [lat, lng] = points.at(-1);
         return { lat, lng, leg, envioId, cursor: points.length - 1, speed: 0,
-            status: leg ? 'entregado' : 'recogiendo_pedido' };
+            status: leg ? 'entregando_pedido' : 'recogiendo_pedido' };
     }
     const distance = length * route.tick++ / ticks;
     let i = 0;

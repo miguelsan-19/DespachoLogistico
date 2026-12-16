@@ -2,12 +2,14 @@ const { randomBytes } = require('node:crypto');
 const Envio = require('../models/Envio');
 const { manejar } = require('./auth');
 const logger = require('../logger');
+const V = require('../validacion');
 
 function error(status, mensaje) {
     throw Object.assign(Error(mensaje), { status });
 }
 
-function campos(body, tieneChofer) {
+function campos(body, tieneChofer, capacidad) {
+    if (!body || typeof body !== 'object') error(400, 'Datos inválidos.');
     const datos = {};
     if (body.preferredVehicleId !== undefined) {
         const id = body.preferredVehicleId;
@@ -16,34 +18,38 @@ function campos(body, tieneChofer) {
         }
         datos.preferredVehicleId = id || null;
     }
-    for (const campo of ['descripcion', 'origen', 'destino']) {
+    const limites = { descripcion: [3, 200, 'La descripción'], origen: [3, 250, 'La dirección de entrega'], destino: [3, 250, 'La dirección de recogida'] };
+    for (const [campo, [min, max, nombre]] of Object.entries(limites)) {
         if (body[campo] === undefined) continue;
-        if (typeof body[campo] !== 'string' || !body[campo].trim()) error(400, 'Campo inválido: ' + campo);
-        datos[campo] = body[campo].trim();
+        datos[campo] = V.texto(body[campo], nombre, { min, max });
     }
     if (body.pesoKg != null && body.pesoKg !== '') {
-        datos.pesoKg = Number(body.pesoKg);
-        if (!(datos.pesoKg > 0 && Number.isFinite(datos.pesoKg))) error(400, 'Peso inválido.');
+        datos.pesoKg = V.numero(body.pesoKg, 'El peso (kg)', { min: 0.1, max: 30000 });
+    }
+    const vehiculo = datos.preferredVehicleId || body.vehicleId;
+    if (datos.pesoKg && vehiculo && capacidad(vehiculo) && datos.pesoKg > capacidad(vehiculo)) {
+        error(400, `El peso supera la capacidad del vehículo ${vehiculo} (${capacidad(vehiculo)} kg).`);
     }
     for (const campo of ['pedidoCoords', 'origenCoords']) {
         if (body[campo] === undefined) continue;
-        const { lat, lng } = body[campo] || {};
-        if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-            error(400, 'Coordenadas inválidas.');
-        }
-        datos[campo] = { lat, lng };
+        datos[campo] = V.coordenadas(body[campo], campo === 'pedidoCoords' ? 'Punto de recogida' : 'Punto de entrega');
+    }
+    if (datos.pedidoCoords && datos.origenCoords &&
+        datos.pedidoCoords.lat === datos.origenCoords.lat && datos.pedidoCoords.lng === datos.origenCoords.lng) {
+        error(400, 'La recogida y la entrega no pueden ser el mismo punto.');
     }
     return datos;
 }
 
-function instalarEnvios(app, { envios, reservar, liberar, publicar, despachar, notificar, tieneChofer }) {
+function instalarEnvios(app, { envios, reservar, liberar, publicar, despachar, notificar, tieneChofer, capacidad }) {
     // El mismo servicio atiende el formulario, Postman y los eventos Socket.io.
     async function crear(usuario, body, socketId) {
         if (usuario.rol !== 'cliente') error(403, 'Se requiere una cuenta de cliente.');
-        const datos = campos(body, tieneChofer);
+        const datos = campos(body, tieneChofer, capacidad);
         if (!datos.descripcion || !datos.origen || !datos.destino) error(400, 'Completa descripción, origen y destino.');
         const id = 'E' + randomBytes(6).toString('hex');
         const vehicleId = body.vehicleId || null;
+        if (vehicleId !== null && (typeof vehicleId !== 'string' || !tieneChofer(vehicleId))) error(400, 'Elige un vehículo registrado con chofer.');
         if (vehicleId) {
             datos.preferredVehicleId = vehicleId;
             if (!datos.origenCoords || !datos.pedidoCoords) error(400, 'Marca ambos puntos en el mapa.');
@@ -87,7 +93,7 @@ function instalarEnvios(app, { envios, reservar, liberar, publicar, despachar, n
         const envio = envios[req.params.id];
         if (!envio || envio.clienteId !== req.usuario.clienteId) error(404, 'Envío no encontrado.');
         if (!['pendiente', 'sin_ruta'].includes(envio.estado)) error(409, 'El envío ya se está procesando.');
-        const cambios = eliminar ? null : campos(req.body, tieneChofer);
+        const cambios = eliminar ? null : campos(req.body, tieneChofer, capacidad);
         if (!eliminar && !Object.keys(cambios).length) error(400, 'Faltan campos editables.');
         const filtro = { id: envio.id, clienteId: envio.clienteId, estado: envio.estado };
         envio.estado = 'editando';

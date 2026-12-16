@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const logDir = path.join(__dirname, '../logs');
+const logDir = process.env.LOG_DIR || path.join(__dirname, '../logs');
 
 // Devuelve { archivo, niveles } o null si todavía no hay logs.
 function resumirLogs(dir = logDir) {
