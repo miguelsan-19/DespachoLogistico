@@ -75,6 +75,12 @@ test('API, MongoDB, sesiones de los tres roles y despacho por UDP', { timeout: 3
     const admin = await login('admin', 'admin123');
     const chofer = await login('carlos', '1234');
     await api('GET', 'envios', 403, undefined, chofer);
+    // Dashboard de logs: solo el administrador, con resumen por nivel, por hora y registros.
+    await api('GET', 'logs', 403, undefined, chofer);
+    await api('GET', 'logs?dia=ayer', 400, undefined, admin);
+    const logs = await api('GET', 'logs?nivel=WARN', 200, undefined, admin);
+    assert.equal(logs.porHora.length, 24);
+    assert.ok(logs.registros.every(r => r.nivel === 'WARN'));
     const pedido = { origen: 'Casa', destino: 'Tienda', descripcion: 'Libros', clienteId: 'C1' };
     await api('POST', 'envios', 400, { ...pedido, descripcion: 'ab' }, token);
     await api('POST', 'envios', 400, { ...pedido, pesoKg: -5 }, token);

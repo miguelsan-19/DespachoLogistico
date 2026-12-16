@@ -163,6 +163,57 @@
                 </div>
             </section>
 
+            <!-- ================= ADMIN: Logs ================= -->
+            <section class="amo-section" data-view="logs" data-roles="admin">
+                <div class="row g-3 mb-3" id="logKpis">
+                    <div class="col-6 col-md-3"><div class="amo-card amo-kpi log-kpi" data-nivel="ERROR"><div class="amo-kpi-icon red"><i class="bi bi-x-octagon"></i></div><div><div class="amo-kpi-value" id="logKpiERROR">0</div><div class="amo-kpi-label">Errores</div></div></div></div>
+                    <div class="col-6 col-md-3"><div class="amo-card amo-kpi log-kpi" data-nivel="WARN"><div class="amo-kpi-icon amber"><i class="bi bi-exclamation-triangle"></i></div><div><div class="amo-kpi-value" id="logKpiWARN">0</div><div class="amo-kpi-label">Advertencias</div></div></div></div>
+                    <div class="col-6 col-md-3"><div class="amo-card amo-kpi log-kpi" data-nivel="INFO"><div class="amo-kpi-icon blue"><i class="bi bi-info-circle"></i></div><div><div class="amo-kpi-value" id="logKpiINFO">0</div><div class="amo-kpi-label">Informativos</div></div></div></div>
+                    <div class="col-6 col-md-3"><div class="amo-card amo-kpi log-kpi" data-nivel="HTTP"><div class="amo-kpi-icon green"><i class="bi bi-globe2"></i></div><div><div class="amo-kpi-value" id="logKpiHTTP">0</div><div class="amo-kpi-label">Peticiones HTTP</div></div></div></div>
+                </div>
+                <div class="row g-3 mb-3">
+                    <div class="col-xl-8">
+                        <div class="amo-card h-100">
+                            <div class="amo-card-head"><h2>Actividad por hora</h2><span class="sub ms-auto" id="logDiaLabel"></span></div>
+                            <div class="amo-card-body"><div class="log-chart" id="logChart" role="img" aria-label="Registros por hora y nivel"></div>
+                                <div class="log-leyenda"><span><i style="background:#dc2626"></i>Error</span><span><i style="background:#d97706"></i>Advertencia</span><span><i style="background:#2563eb"></i>Info</span><span><i style="background:#94a3b8"></i>HTTP</span></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-xl-4">
+                        <div class="amo-card h-100">
+                            <div class="amo-card-head"><h2>Por servicio</h2></div>
+                            <div class="amo-card-body" id="logServicios"></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="amo-card mb-3">
+                    <div class="amo-card-head flex-wrap gap-2">
+                        <h2>Registros</h2>
+                        <span class="log-vivo ms-2" id="logVivo"><span class="dot"></span>En vivo</span>
+                        <div class="d-flex flex-wrap gap-2 ms-auto align-items-center">
+                            <select class="form-select form-select-sm" id="logDia" style="width:auto" aria-label="Día"></select>
+                            <select class="form-select form-select-sm" id="logServicio" style="width:auto" aria-label="Servicio"><option value="">Todos los servicios</option></select>
+                            <div class="btn-group btn-group-sm" role="group" aria-label="Nivel" id="logNiveles">
+                                <button type="button" class="btn btn-outline-secondary active" data-nivel="">Todos</button>
+                                <button type="button" class="btn btn-outline-danger" data-nivel="ERROR">Error</button>
+                                <button type="button" class="btn btn-outline-warning" data-nivel="WARN">Warn</button>
+                                <button type="button" class="btn btn-outline-primary" data-nivel="INFO">Info</button>
+                                <button type="button" class="btn btn-outline-secondary" data-nivel="HTTP">HTTP</button>
+                            </div>
+                            <input type="search" class="form-control form-control-sm" id="logBuscar" placeholder="Buscar texto…" maxlength="100" style="width:180px">
+                            <button type="button" class="btn btn-sm btn-light border" id="logPausar" title="Pausar el modo en vivo"><i class="bi bi-pause-fill"></i></button>
+                            <button type="button" class="btn btn-sm btn-light border" id="logRecargar" title="Recargar"><i class="bi bi-arrow-clockwise"></i></button>
+                        </div>
+                    </div>
+                    <div class="table-responsive log-tabla-caja"><table class="amo-table log-tabla">
+                        <thead><tr><th style="width:96px">Hora</th><th style="width:90px">Nivel</th><th style="width:130px">Servicio</th><th>Mensaje</th></tr></thead>
+                        <tbody id="tablaLogs"></tbody>
+                    </table></div>
+                    <div class="px-3 py-2 small text-muted border-top" id="logPie"></div>
+                </div>
+            </section>
+
             <!-- ================= CLIENTE: Inicio / Nuevo envío ================= -->
             <section class="amo-section" data-view="nuevo-envio" data-roles="cliente">
                 <div class="row g-3">
@@ -327,6 +378,7 @@
 </dialog>
 <script src="common.js"></script>
 <script src="admin.js"></script>
+<script src="logs.js"></script>
 <script src="direcciones.js"></script>
 <script src="portal.js"></script>
 </body>

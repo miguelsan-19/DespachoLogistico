@@ -226,7 +226,8 @@ const MENUS = {
         { view: 'rutas', label: 'Rutas', icon: 'bi-signpost-2' },
         { view: 'envios', label: 'Envíos activos', icon: 'bi-box-seam' },
         { view: 'historial', label: 'Historial', icon: 'bi-clock-history' },
-        { view: 'novedades', label: 'Novedades', icon: 'bi-megaphone', badge: 'novedades' }
+        { view: 'novedades', label: 'Novedades', icon: 'bi-megaphone', badge: 'novedades' },
+        { view: 'logs', label: 'Logs', icon: 'bi-journal-text' }
     ],
     cliente: [
         { view: 'nuevo-envio', label: 'Mis envíos', icon: 'bi-box-seam' }
@@ -237,7 +238,7 @@ const MENUS = {
 };
 const TITULOS = {
     monitoreo: 'Monitoreo en vivo', vehiculos: 'Vehículos', choferes: 'Choferes', clientes: 'Clientes',
-    rutas: 'Rutas planificadas', envios: 'Envíos activos', historial: 'Historial de entregas', novedades: 'Novedades e incidencias',
+    rutas: 'Rutas planificadas', envios: 'Envíos activos', historial: 'Historial de entregas', novedades: 'Novedades e incidencias', logs: 'Logs del sistema',
     'nuevo-envio': 'Solicitar un envío', jornada: 'Mi jornada'
 };
 

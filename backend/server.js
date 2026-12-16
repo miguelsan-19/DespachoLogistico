@@ -34,6 +34,7 @@ const { instalarInterno } = require('./modules/interno');
 const { instalarErrores } = require('./modules/errores');
 const { iniciarSimulador } = require('./modules/simulador');
 const instalarSockets = require('./sockets');
+const { seguir: seguirLogs } = require('./utils/logs');
 require('./modules/telemetria');
 
 // Con microservicios, las cuentas las atiende services/auth.js detrás del gateway.
@@ -72,6 +73,8 @@ async function iniciar() {
     // El simulador se lanza cuando el gateway UDP ya puede recibir.
     udpServer.bind(UDP_PORT, iniciarSimulador);
     server.listen(PORT, process.env.HOST, () => logger.info('Centro de Despacho Logístico disponible en http://localhost:' + server.address().port));
+    // Dashboard de logs: las líneas nuevas de cualquier servicio llegan en vivo al administrador.
+    seguirLogs(registros => io.to('rol:admin').emit('log:nuevo', registros));
 }
 
 iniciar().catch(err => {

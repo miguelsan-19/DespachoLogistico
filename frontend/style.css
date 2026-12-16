@@ -211,3 +211,35 @@ a { text-decoration: none; }
 .amo-map { border-radius: 12px; overflow: hidden; border: 1px solid var(--amo-border); }
 .amo-section { display: none; }
 .amo-section.active { display: block; animation: amoFade .2s ease; }
+
+/* ---------------- Dashboard de logs (admin) ---------------- */
+.log-kpi { cursor: pointer; transition: transform .15s, box-shadow .15s; }
+.log-kpi:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(15, 23, 42, .1); }
+.log-kpi.sel { outline: 2px solid var(--amo-primary); }
+.log-chart { display: flex; align-items: flex-end; gap: 4px; height: 190px; padding-top: 8px; }
+.log-col { flex: 1; display: flex; flex-direction: column; align-items: stretch; height: 100%; justify-content: flex-end; position: relative; cursor: default; }
+.log-col .seg { width: 100%; min-height: 0; transition: height .4s; }
+.log-col .seg:first-child { border-radius: 4px 4px 0 0; }
+.log-col .h { font-size: .62rem; color: var(--amo-muted); text-align: center; margin-top: 4px; height: 14px; }
+.log-col:hover .barra-tot { opacity: 1; }
+.log-col .barra-tot { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; font-size: .68rem;
+    padding: 3px 7px; border-radius: 6px; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 2; }
+.log-leyenda { display: flex; gap: 16px; font-size: .74rem; color: var(--amo-muted); margin-top: 10px; }
+.log-leyenda i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.log-serv { display: grid; grid-template-columns: 110px 1fr 46px; gap: 10px; align-items: center; font-size: .82rem; margin-bottom: 10px; cursor: pointer; }
+.log-serv .pista { height: 9px; background: #f1f5f9; border-radius: 6px; overflow: hidden; }
+.log-serv .pista div { height: 100%; background: linear-gradient(90deg, #2563eb, #60a5fa); border-radius: 6px; }
+.log-serv .err { color: var(--amo-danger); font-size: .7rem; }
+.log-serv.sel b { color: var(--amo-primary); }
+.log-tabla-caja { max-height: 460px; overflow: auto; }
+.log-tabla td { font-size: .8rem; vertical-align: top; }
+.log-tabla td.msg { font-family: "Cascadia Code", Consolas, monospace; font-size: .76rem; white-space: pre-wrap; word-break: break-word; }
+.log-tabla tr.nuevo { animation: logNuevo 2s ease; }
+@keyframes logNuevo { from { background: #eff6ff; } to { background: transparent; } }
+.log-nivel { font-size: .66rem; font-weight: 700; padding: 2px 8px; border-radius: 6px; letter-spacing: .5px; }
+.log-nivel.ERROR { background: #fee2e2; color: #b91c1c; } .log-nivel.WARN { background: #fef3c7; color: #b45309; }
+.log-nivel.INFO { background: #dbeafe; color: #1d4ed8; } .log-nivel.HTTP, .log-nivel.DEBUG { background: #f1f5f9; color: #475569; }
+.log-vivo { display: inline-flex; align-items: center; gap: 6px; font-size: .72rem; font-weight: 600; color: var(--amo-success); }
+.log-vivo .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amo-success); animation: logPulso 1.6s infinite; }
+.log-vivo.pausa { color: var(--amo-muted); } .log-vivo.pausa .dot { background: var(--amo-muted); animation: none; }
+@keyframes logPulso { 0% { box-shadow: 0 0 0 0 rgba(22, 163, 74, .5); } 100% { box-shadow: 0 0 0 8px rgba(22, 163, 74, 0); } }

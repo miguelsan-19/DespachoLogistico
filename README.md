@@ -85,6 +85,17 @@ npm run logs
 
 El mismo resumen está disponible en `GET /api/logs/resumen`, solo para el administrador. Con la sesión de administrador iniciada, abre http://localhost:3000/api/logs/resumen.
 
+### Dashboard de logs
+
+El administrador tiene la sección **Logs** en su menú:
+
+- Totales del día por nivel (errores, advertencias, informativos y peticiones HTTP). Al tocar uno se filtra la tabla.
+- Gráfico de actividad por hora y cantidad de registros por servicio (gateway, auth, principal, notificaciones).
+- Tabla con filtros por día (últimos 10), nivel, servicio y texto.
+- **En vivo**: las líneas nuevas de cualquier servicio aparecen sin recargar. Se puede pausar.
+
+La misma información está en `GET /api/logs?dia=AAAA-MM-DD&nivel=ERROR,WARN&servicio=auth&q=texto` (solo administrador).
+
 ## Validaciones
 
 Todas las entradas se validan en el servidor (`backend/validacion.js`) y en los formularios, con las mismas reglas:
