@@ -33,7 +33,7 @@ test('Ruta con esquina, recogida y entrega por UDP', async t => {
     assert.equal(samples.at(-1).lng, 0);
 });
 
-test('Puntos coincidentes sin divisi?n por cero', () => {
+test('Puntos coincidentes sin división por cero', () => {
     const leg = prepareLeg([[0,0]]);
     const route = {legs: [leg,leg], leg:0, tick:0, };
     for (let i=0; i<6; i++) assert.equal(advance(route, 2000).cursor, 0);

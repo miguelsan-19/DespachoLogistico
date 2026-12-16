@@ -85,3 +85,28 @@ npm run logs
 ```
 
 El mismo resumen está disponible en `GET /api/logs/resumen`, solo para el administrador. Con la sesión de administrador iniciada, abre http://localhost:3000/api/logs/resumen.
+
+## Validaciones
+
+Todas las entradas se validan en el servidor (`backend/validacion.js`) y en los formularios, con las mismas reglas:
+
+- **Vehículo**: placa `ABC-1234` única, marca, modelo, tipo de la lista y capacidad de 50 a 30 000 kg.
+- **Chofer**: nombre (solo letras), cédula ecuatoriana válida y única, tipo de licencia (A, B, C…), teléfono `0XXXXXXXXX`.
+- **Cliente**: nombre, empresa y teléfono.
+- **Cuentas**: correo válido; contraseña de 8 a 72 caracteres con letras y números.
+- **Envíos**: descripción, direcciones, peso (no mayor a la capacidad del vehículo) y coordenadas distintas.
+- **Rutas**: nombre único, origen y destino distintos, vehículo/chofer existentes y estado válido.
+- **Novedades**: tipo, prioridad y descripción de 5 a 500 caracteres.
+
+## Inicio de sesión con Google (OAuth 2.0)
+
+1. En [Google Cloud Console](https://console.cloud.google.com/apis/credentials) crea un **ID de cliente de OAuth** de tipo *Aplicación web*.
+2. Agrega como URI de redirección autorizado: `http://localhost:3000/api/auth/google/callback`.
+3. Copia el ID y el secreto en `backend/.env`:
+
+```
+GOOGLE_CLIENT_ID=...
+GOOGLE_CLIENT_SECRET=...
+```
+
+Al reiniciar el backend aparece el botón **Continuar con Google**. Se usa el flujo *authorization code* con PKCE y `state`. Si el correo de Google ya existe, se vincula a esa cuenta; si no, se crea una cuenta de cliente.

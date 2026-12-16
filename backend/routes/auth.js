@@ -4,6 +4,8 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const Usuario = require('../models/Usuario');
 const logger = require('../logger');
+const V = require('../validacion');
+const { instalarGoogle } = require('./oauth');
 
 const manejar = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const normalizar = s => typeof s === 'string' ? s.trim().toLowerCase() : '';
@@ -14,6 +16,15 @@ const opciones = { httpOnly: true, sameSite: 'strict', secure: process.env.COOKI
 function instalarAuth(app, io, registrarCliente) {
     const secret = process.env.JWT_SECRET;
     if (!secret || secret.length < 32) throw Error('Configura JWT_SECRET con al menos 32 caracteres.');
+
+    // Firma el JWT y lo deja en una cookie httpOnly (mismo mecanismo para contraseña y Google).
+    function emitirSesion(res, cuenta) {
+        const token = jwt.sign({ version: cuenta.version }, secret, {
+            subject: cuenta.id, audience: 'despacho', expiresIn: '8h'
+        });
+        res.cookie('acceso', token, { ...opciones, maxAge: 8 * 3600000 });
+        return token;
+    }
 
     async function autenticar(req, token) {
         const auth = req.headers.authorization;
@@ -30,9 +41,9 @@ function instalarAuth(app, io, registrarCliente) {
     }
 
     app.post('/api/auth/register', manejar(async (req, res) => {
-        const correo = normalizar(req.body?.correo);
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) return res.status(400).json({ error: 'Correo inválido.' });
-        const nombre = typeof req.body.nombre === 'string' && req.body.nombre.trim() || correo.split('@')[0];
+        const correo = V.correo(req.body?.correo);
+        const nombre = V.nombre(req.body?.nombre, 'El nombre completo');
+        V.contrasena(req.body?.contrasena);
         const cuenta = await Usuario.registrar({ _id: 'C' + crypto.randomUUID(), nombre, rol: 'cliente' }, correo, req.body.contrasena);
         const usuario = await cuenta.publico();
         registrarCliente(usuario);
@@ -43,6 +54,9 @@ function instalarAuth(app, io, registrarCliente) {
     app.post(['/api/auth/login', '/api/login'], manejar(async (req, res) => {
         const username = normalizar(req.body?.correo ?? req.body?.username);
         const password = req.body?.contrasena ?? req.body?.password;
+        if (!username || username.length > 120 || typeof password !== 'string' || !password) {
+            return res.status(400).json({ error: 'Ingresa tu usuario y tu contraseña.' });
+        }
         const cuenta = await Usuario.findOne({ username }).select('+contrasena');
         if (!cuenta?.contrasena || (cuenta.demo && !demo) || typeof password !== 'string' ||
             !await bcrypt.compare(password, cuenta.contrasena)) {
@@ -50,10 +64,7 @@ function instalarAuth(app, io, registrarCliente) {
             logger.warn(`[Auth] Inicio de sesión fallido (${cuenta ? 'cuenta ' + cuenta.id : 'cuenta inexistente'}) desde ${req.ip}`);
             return res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
         }
-        const token = jwt.sign({ version: cuenta.version }, secret, {
-            subject: cuenta.id, audience: 'despacho', expiresIn: '8h'
-        });
-        res.cookie('acceso', token, { ...opciones, maxAge: 8 * 3600000 });
+        const token = emitirSesion(res, cuenta);
         logger.info(`[Auth] Inicio de sesión: ${cuenta.id}`);
         res.json({ usuario: await cuenta.publico(), token });
     }));
@@ -73,11 +84,11 @@ function instalarAuth(app, io, registrarCliente) {
 
     app.post('/api/auth/reset', manejar(async (req, res) => {
         const { token, contrasena } = req.body || {};
-        if (typeof token !== 'string' || typeof contrasena !== 'string' ||
-            contrasena.length < 8 || Buffer.byteLength(contrasena) > 72) {
-            return res.status(400).json({ error: 'Revisa el código y la contraseña (mínimo 8 caracteres).' });
+        if (typeof token !== 'string' || !/^[a-f0-9]{40}$/.test(token.trim())) {
+            return res.status(400).json({ error: 'El código de recuperación no es válido.' });
         }
-        const cuenta = await Usuario.findOneAndUpdate({ recovery: hash(token), vence: { $gt: new Date() } }, {
+        V.contrasena(contrasena);
+        const cuenta = await Usuario.findOneAndUpdate({ recovery: hash(token.trim()), vence: { $gt: new Date() } }, {
             contrasena: await bcrypt.hash(contrasena, 10), $unset: { recovery: 1, vence: 1 }, $inc: { version: 1 }
         });
         if (!cuenta) {
@@ -88,6 +99,8 @@ function instalarAuth(app, io, registrarCliente) {
         io.in('usuario:' + cuenta.id).disconnectSockets(true);
         res.json({ ok: true });
     }));
+
+    instalarGoogle(app, { emitirSesion, registrarCliente, demo });
 
     const proteger = pagina => manejar(async (req, res, next) => {
         const sesion = await autenticar(req);

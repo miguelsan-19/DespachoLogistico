@@ -60,15 +60,23 @@ test('Migración, escritura y recarga de la operación en dos arranques', { time
     assert.equal(cliente.estado.usuario.nombre, 'Cuenta anterior');
     const admin = await entrar('admin','admin123');
     const chofer = await entrar('carlos','1234');
-    const { vehiculo } = await admin.llamar('vehiculo:crear', { placa: 'PQR-123' });
+    // Datos inválidos: se rechazan con un mensaje claro.
+    assert.match((await admin.llamar('vehiculo:crear', { placa: 'PQR123' })).error, /placa/);
+    assert.match((await admin.llamar('vehiculo:crear', { placa: 'PQR-123', marca: 'Kia', modelo: 'K', tipo: 'Avión', capacidadKg: 900 })).error, /tipo/);
+    const { vehiculo } = await admin.llamar('vehiculo:crear', { placa: 'pqr-123', marca: 'Kia', modelo: 'K2700', tipo: 'Moto', capacidadKg: 900 });
+    assert.equal(vehiculo.placa, 'PQR-123');
     assert.ok(vehiculo);
     await admin.llamar('vehiculo:editar', { id: vehiculo.id, marca: 'Prueba' });
     const { chofer: alta } = await admin.llamar('chofer:crear', {
-        nombre: 'Moto', username: 'moto', password: 'prueba001', vehicleId: vehiculo.id, licencia: 'X1'
+        nombre: 'Moto', cedula: '1700000001', username: 'moto', password: 'prueba001', vehicleId: vehiculo.id, licencia: 'A'
     });
+    assert.match((await admin.llamar('chofer:crear', { nombre: 'Otro', cedula: '1700000002', licencia: 'B' })).error, /cédula/i);
     assert.ok(alta);
     await admin.llamar('cliente:editar', { id: 'C42', empresa: 'Nueva' });
-    const { ruta } = await admin.llamar('ruta:crear', { nombre: 'Norte', vehicleId: vehiculo.id, choferId: alta.id });
+    assert.match((await admin.llamar('ruta:crear', { nombre: 'Sur', origen: 'Quito', destino: 'quito' })).error, /distintos/);
+    const { ruta } = await admin.llamar('ruta:crear', { nombre: 'Norte', origen: 'Bodega', destino: 'Carcelén', vehicleId: vehiculo.id, choferId: alta.id });
+    assert.equal((await admin.llamar('ruta:editar', { id: ruta.id, estado: 'en_curso' })).ruta.estado, 'en_curso');
+    assert.match((await admin.llamar('ruta:eliminar', { id: ruta.id })).error, /en curso/);
     const { novedad } = await chofer.llamar('novedad:reportar', { tipo: 'trafico', descripcion: 'Desvío' });
     await admin.llamar('incidencia:responder', { id: novedad.id, respuesta: 'Recibido' });
     const aviso = await db.collection('notificaciones').findOne({ para: 'rol:admin' });
@@ -81,7 +89,7 @@ test('Migración, escritura y recarga de la operación en dos arranques', { time
     const estado = nuevo.estado;
     assert.equal(estado.clientes.C42.empresa, 'Nueva');
     assert.equal(estado.vehiculosInfo[vehiculo.id].marca, 'Prueba');
-    assert.equal(estado.choferes[alta.id].licencia, 'X1');
+    assert.equal(estado.choferes[alta.id].licencia, 'A');
     assert.equal(estado.rutas[ruta.id].nombre, 'Norte');
     assert.equal(estado.novedades[0].respuesta, 'Recibido');
     assert.equal(estado.notificaciones[0].leida, true);

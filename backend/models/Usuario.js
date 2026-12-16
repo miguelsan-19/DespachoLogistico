@@ -6,6 +6,7 @@ const schema = new mongoose.Schema({
     _id: String, // C1, CH1 o identificador generado al registrar
     username: { type: String, unique: true, sparse: true, lowercase: true, trim: true },
     contrasena: { type: String, select: false },
+    googleId: { type: String, unique: true, sparse: true }, // 'sub' de Google (OAuth 2.0)
     rol: { type: String, enum: ['admin', 'cliente', 'chofer'], required: true },
     version: { type: Number, default: 0 },
     recovery: { type: String, select: false },

@@ -7,7 +7,7 @@ function prepareLeg(points) {
         distances.push(distances[i - 1] + meters);
     }
     const length = distances.at(-1);
-    // Tiempo acelerado para la demostraci?n.
+    // Tiempo acelerado para la demostración.
     return { points, distances, ticks: Math.max(1, Math.min(30, Math.ceil(length / 50))) };
 }
 

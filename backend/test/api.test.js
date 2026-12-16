@@ -60,8 +60,12 @@ test('API, MongoDB, sesiones de los tres roles y despacho por UDP', { timeout: 3
         t.after(() => s.close());
         return [s, (await once(s, 'init', { signal: AbortSignal.timeout(4000) }))[0]];
     };
-    const datos = { correo: 'prueba@example.com', contrasena: 'clave12345', rol: 'admin' };
+    const datos = { nombre: 'Prueba Uno', correo: 'prueba@example.com', contrasena: 'clave12345', rol: 'admin' };
     await api('GET', 'envios', 401);
+    // Validación del registro: correo, nombre y contraseña con letras y números.
+    await api('POST', 'auth/register', 400, { ...datos, correo: 'sin-arroba' });
+    await api('POST', 'auth/register', 400, { ...datos, nombre: 'X1<script>' });
+    await api('POST', 'auth/register', 400, { ...datos, contrasena: 'solotexto' });
     const alta = await api('POST', 'auth/register', 201, datos);
     assert.equal(alta.usuario.rol, 'cliente');
     await api('POST', 'auth/register', 409, datos);
@@ -72,6 +76,9 @@ test('API, MongoDB, sesiones de los tres roles y despacho por UDP', { timeout: 3
     const chofer = await login('carlos', '1234');
     await api('GET', 'envios', 403, undefined, chofer);
     const pedido = { origen: 'Casa', destino: 'Tienda', descripcion: 'Libros', clienteId: 'C1' };
+    await api('POST', 'envios', 400, { ...pedido, descripcion: 'ab' }, token);
+    await api('POST', 'envios', 400, { ...pedido, pesoKg: -5 }, token);
+    await api('POST', 'envios', 400, { ...pedido, origenCoords: { lat: 200, lng: 0 } }, token);
     const envio = await api('POST', 'envios', 201, pedido, token);
     assert.equal(envio.clienteId, alta.usuario.clienteId);
     const item = 'envios/' + envio.id;
@@ -153,7 +160,8 @@ test('API, MongoDB, sesiones de los tres roles y despacho por UDP', { timeout: 3
     await libre;
     assert.equal((await api('GET','envios/' + viaje.id,200,undefined,juan)).estado,'entregado');
     await api('POST', 'auth/recover', 200, { correo: datos.correo });
-    const reset = { token: await esperar(/prueba@example.com ([a-f0-9]{40})/), contrasena: 'nuevaClave' };
+    const reset = { token: await esperar(/prueba@example.com ([a-f0-9]{40})/), contrasena: 'nuevaClave9' };
+    await api('POST', 'auth/reset', 400, { ...reset, contrasena: 'corta1' });
     await api('POST', 'auth/reset', 200, reset);
     await api('POST', 'auth/reset', 400, reset);
     await api('GET','me',401,undefined,token);
