@@ -1,17 +1,3 @@
-// Inicio de sesión con Google (OAuth 2.0, flujo "authorization code" con PKCE).
-//
-// 1. GET /api/auth/google            -> redirige a la pantalla de consentimiento de Google.
-// 2. Google vuelve a /api/auth/google/callback?code=...&state=...
-// 3. El servidor cambia el código por un access token, consulta el perfil (correo verificado)
-//    y busca o crea la cuenta. Después emite el mismo JWT que el login con contraseña.
-//
-// Variables en backend/.env:
-//   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
-//   GOOGLE_REDIRECT_URI (opcional, por defecto http://localhost:PUERTO/api/auth/google/callback)
-//   GOOGLE_DOMINIO_ADMIN (opcional, por defecto espe.edu.ec; vacío para que nadie sea admin)
-//
-// Rol de las cuentas nuevas: administrador si la cuenta de Google pertenece al dominio
-// de GOOGLE_DOMINIO_ADMIN; cliente en cualquier otro caso. Las cuentas que ya existen conservan su rol.
 const crypto = require('node:crypto');
 const cookie = require('cookie');
 const Usuario = require('../models/Usuario');

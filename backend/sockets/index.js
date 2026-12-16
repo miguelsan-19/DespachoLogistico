@@ -16,7 +16,11 @@ io.on('connection', (socket) => {
     const usuario = socket.data.usuario;
     socket.join('usuario:' + usuario.id);
     const esRol = rol => usuario.rol === rol;
-    const denegar = (msg) => socket.emit('operacion:rechazada', { message: msg || 'No tienes permisos para realizar esta acción.' });
+    const denegar = (msg) => {
+        // Sin mensaje propio es un intento sin permiso de rol.
+        if (!msg) logger.warn(`[Auth] Acción no permitida por Socket.io: ${usuario.id} (${usuario.rol})`);
+        socket.emit('operacion:rechazada', { message: msg || 'No tienes permisos para realizar esta acción.' });
+    };
     logger.info(`[Socket.io] Cliente conectado: ${socket.id} (${usuario.id}, ${usuario.rol})`);
 
     socket.join(`rol:${usuario.rol}`);
