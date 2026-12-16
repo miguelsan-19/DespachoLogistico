@@ -29,7 +29,7 @@ test('Ruta con esquina, recogida y entrega por UDP', async t => {
     route.recogidaConfirmada = true;
     samples.push(...Array.from({length: 6}, () => advance(route, 2000)));
     assert.equal(samples[15].status, 'hacia_origen');
-    assert.equal(samples.at(-1).status, 'entregado');
+    assert.equal(samples.at(-1).status, 'entregando_pedido');
     assert.equal(samples.at(-1).lng, 0);
 });
 

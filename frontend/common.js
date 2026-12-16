@@ -212,7 +212,7 @@ AMO.iconoVehiculo = (id) => L.divIcon({
     iconAnchor: [15, 15]
 });
 AMO.badgeEstado = (status) => {
-    const map = { detenido: 'b-slate', en_movimiento: 'b-blue', hacia_pedido: 'b-blue', recogiendo_pedido: 'b-amber', hacia_origen: 'b-blue', entregado: 'b-green', parada_no_programada: 'b-red', desconexion: 'b-red' };
+    const map = { detenido: 'b-slate', en_movimiento: 'b-blue', hacia_pedido: 'b-blue', recogiendo_pedido: 'b-amber', hacia_origen: 'b-blue', entregando_pedido: 'b-amber', entregado: 'b-green', parada_no_programada: 'b-red', desconexion: 'b-red' };
     return map[status] || 'b-slate';
 };
 

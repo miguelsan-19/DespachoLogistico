@@ -28,7 +28,7 @@ test('API, MongoDB, sesiones de los tres roles y despacho por UDP', { timeout: 3
     await once(udp, 'listening');
     t.after(() => { osrm.close(); udp.close(); });
     const server = spawn(process.execPath, [require.resolve('../server')], {
-        env: { ...process.env, MONGO_URI: uri, DEMO: 'true', PORT: '0', GATEWAY_PORT: '0',
+        env: { ...process.env, MONGO_URI: uri, DEMO: 'true', SIMULADOR: 'false', PORT: '0', GATEWAY_PORT: '0',
             SIMULATOR_HOST: '127.0.0.1', SIMULATOR_PORT: String(udp.address().port),
             JWT_SECRET: randomUUID(), OSRM_URL: 'http://127.0.0.1:' + osrm.address().port },
         windowsHide: true
@@ -139,7 +139,7 @@ test('API, MongoDB, sesiones de los tres roles y despacho por UDP', { timeout: 3
     muestra('recogiendo_pedido');
     assert.match((await llegada)[0].mensaje, /^Carlos/);
     muestra('hacia_origen');
-    muestra('entregado');
+    muestra('entregando_pedido');
     assert.equal((await recoger(cliente, foto)).ok, false);
     assert.equal((await recoger(conductor, Buffer.from('sin foto'))).ok, false);
     assert.equal((await api('GET','envios/' + viaje.id,200,undefined,juan)).estado, 'recogiendo_pedido');
@@ -155,9 +155,22 @@ test('API, MongoDB, sesiones de los tres roles y despacho por UDP', { timeout: 3
     assert.equal(registrado.estado, 'hacia_origen');
     assert.equal(registrado.fotoRecogida, undefined);
     assert.ok((await con.collection('envios').findOne({ id: viaje.id })).fotoRecogida);
+    const entregar = (socket) => socket.timeout(5000).emitWithAck('envio:entregar', { envioId: viaje.id });
+    // Antes de llegar al destino, o sin ser el chofer, no se puede entregar.
+    assert.equal((await entregar(conductor)).ok, false);
+    const llegadaDestino = siguiente(cliente, 'notificacion');
+    muestra('entregando_pedido');
+    assert.match((await llegadaDestino)[0].mensaje, /^Carlos llegó/);
+    assert.equal((await api('GET','envios/' + viaje.id,200,undefined,juan)).estado, 'entregando_pedido');
+    muestra('hacia_origen');
+    assert.equal((await api('GET','envios/' + viaje.id,200,undefined,juan)).estado, 'entregando_pedido');
+    assert.equal((await entregar(cliente)).ok, false);
     const libre = siguiente(cliente,'vehiculo:liberado');
-    udp.send(JSON.stringify({ vehicleId:'V001', lat:-0.21, lng:-78.5, envioId:viaje.id, status:'entregado' }), origen.port, origen.address);
+    const avisoEntrega = siguiente(cliente, 'notificacion');
+    assert.equal((await entregar(conductor)).ok, true);
     await libre;
+    assert.match((await avisoEntrega)[0].titulo, /Entrega completada/);
+    assert.equal((await entregar(conductor)).ok, false);
     assert.equal((await api('GET','envios/' + viaje.id,200,undefined,juan)).estado,'entregado');
     await api('POST', 'auth/recover', 200, { correo: datos.correo });
     const reset = { token: await esperar(/prueba@example.com ([a-f0-9]{40})/), contrasena: 'nuevaClave9' };

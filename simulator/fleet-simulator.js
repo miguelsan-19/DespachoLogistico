@@ -12,6 +12,8 @@ const { inflateRawSync } = require('node:zlib');
 const { prepareLeg, advance } = require('./movement');
 
 const client = dgram.createSocket('udp4');
+// Si lo arrancó el backend, termina cuando este se cierra.
+if (process.send) process.on('disconnect', () => process.exit(0));
 const TARGET_HOST = process.env.GATEWAY_HOST || 'localhost';
 const TARGET_PORT = Number(process.env.GATEWAY_PORT || 41234);
 const SIMULATOR_PORT = Number(process.env.SIMULATOR_PORT || 41235);

@@ -22,7 +22,7 @@ function advance(route, interval) {
     if (route.tick >= ticks) {
         const [lat, lng] = points.at(-1);
         return { lat, lng, leg, envioId, cursor: points.length - 1, speed: 0,
-            status: leg ? 'entregado' : 'recogiendo_pedido' };
+            status: leg ? 'entregando_pedido' : 'recogiendo_pedido' };
     }
     const distance = length * route.tick++ / ticks;
     let i = 0;

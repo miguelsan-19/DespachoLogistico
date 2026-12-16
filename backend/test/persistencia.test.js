@@ -32,7 +32,7 @@ test('Migración, escritura y recarga de la operación en dos arranques', { time
     });
     async function iniciar() {
         server = spawn(process.execPath, [require.resolve('../server')], {
-            env: { ...process.env, DEMO: 'true', PORT: '0', MONGO_URI: uri, GATEWAY_PORT: '0',
+            env: { ...process.env, DEMO: 'true', SIMULADOR: 'false', PORT: '0', MONGO_URI: uri, GATEWAY_PORT: '0',
                 JWT_SECRET: jwtSecret, SIMULATOR_PORT: String(udp.address().port), SIMULATOR_HOST: '127.0.0.1' },
             windowsHide: true
         });
@@ -53,8 +53,9 @@ test('Migración, escritura y recarga de la operación en dos arranques', { time
     }
 
     const contrasena = await bcrypt.hash('clave-anterior', 4);
-    await db.collection('usuarios').insertOne({ _id: 'C42', nombre: 'Cuenta anterior', empresa: 'Prueba',
-        username: 'anterior', contrasena, rol: 'cliente', version: 0 });
+    // Base anterior a la separación: el nombre estaba solo en la ficha.
+    await db.collection('usuarios').insertOne({ _id: 'C42', username: 'anterior', contrasena, rol: 'cliente', version: 0 });
+    await db.collection('clientes').insertOne({ usuarioId: 'C42', nombre: 'Cuenta anterior', empresa: 'Prueba' });
     await iniciar();
     const cliente = await entrar('anterior','clave-anterior');
     assert.equal(cliente.estado.usuario.nombre, 'Cuenta anterior');
@@ -94,7 +95,7 @@ test('Migración, escritura y recarga de la operación en dos arranques', { time
     assert.equal(estado.novedades[0].respuesta, 'Recibido');
     assert.equal(estado.notificaciones[0].leida, true);
     assert.equal((await entrar('moto','prueba001')).estado.usuario.choferId, alta.id);
-    assert.equal(await db.collection('administradores').countDocuments(), 1);
+    assert.equal((await db.collection('usuarios').findOne({ _id: 'C42' })).nombre, 'Cuenta anterior');
     assert.equal(await db.collection('clientes').countDocuments({ usuarioId: 'C42' }), 1);
     const anterior = await db.collection('usuarios').findOne({ _id: 'C42' });
     assert.equal(anterior.contrasena, contrasena);

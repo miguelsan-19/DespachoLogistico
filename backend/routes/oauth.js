@@ -139,7 +139,14 @@ function instalarGoogle(app, { emitirSesion, registrarCliente, demo }) {
                     cuenta.username = correo;
                     cuenta.googleId = perfil.sub;
                     await cuenta.save();
-                    if (rol === 'cliente') registrarCliente(await cuenta.publico());
+                    if (rol === 'cliente') {
+                        try {
+                            await registrarCliente(await cuenta.publico());
+                        } catch (err) {
+                            await Usuario.eliminar(cuenta.id, rol).catch(() => {});
+                            throw err;
+                        }
+                    }
                     logger.info(`[Auth] Cuenta creada con Google: ${cuenta.id} (${rol})`);
                 }
             }
