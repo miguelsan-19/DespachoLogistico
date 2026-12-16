@@ -109,4 +109,6 @@ GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
 ```
 
-Al reiniciar el backend aparece el botón **Continuar con Google**. Se usa el flujo *authorization code* con PKCE y `state`. Si el correo de Google ya existe, se vincula a esa cuenta; si no, se crea una cuenta de cliente.
+Al reiniciar el backend aparece el botón **Continuar con Google**. Se usa el flujo *authorization code* con PKCE y `state`. Si el correo de Google ya existe, se vincula a esa cuenta; si no, se crea una cuenta nueva.
+
+El rol de la cuenta nueva depende del dominio: las cuentas de Google del dominio `espe.edu.ec` (variable `GOOGLE_DOMINIO_ADMIN`) entran como **administrador** y las demás como **cliente**. Se comprueba el dominio que certifica Google (`hd`), no solo el final del correo. Las cuentas que ya existían conservan su rol.

@@ -8,6 +8,10 @@
 // Variables en backend/.env:
 //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
 //   GOOGLE_REDIRECT_URI (opcional, por defecto http://localhost:PUERTO/api/auth/google/callback)
+//   GOOGLE_DOMINIO_ADMIN (opcional, por defecto espe.edu.ec; vacío para que nadie sea admin)
+//
+// Rol de las cuentas nuevas: administrador si la cuenta de Google pertenece al dominio
+// de GOOGLE_DOMINIO_ADMIN; cliente en cualquier otro caso. Las cuentas que ya existen conservan su rol.
 const crypto = require('node:crypto');
 const cookie = require('cookie');
 const Usuario = require('../models/Usuario');
@@ -25,6 +29,24 @@ function configuracion() {
     const redirectUri = process.env.GOOGLE_REDIRECT_URI ||
         `http://localhost:${process.env.PORT || 3000}/api/auth/google/callback`;
     return { clientId, clientSecret, redirectUri };
+}
+
+const dominioAdmin = () => (process.env.GOOGLE_DOMINIO_ADMIN ?? 'espe.edu.ec').trim().toLowerCase();
+
+// Lee el id_token que Google entrega directamente en el intercambio del código (HTTPS, servidor a servidor).
+function leerIdToken(idToken, clientId, sub) {
+    try {
+        const datos = JSON.parse(Buffer.from(String(idToken).split('.')[1], 'base64url').toString());
+        const emisor = ['https://accounts.google.com', 'accounts.google.com'].includes(datos.iss);
+        if (emisor && datos.aud === clientId && datos.sub === sub && datos.exp * 1000 > Date.now()) return datos;
+    } catch { /* token ilegible */ }
+    return null;
+}
+
+// "hd" lo pone Google solo en cuentas de Workspace del dominio; el correo solo no basta.
+function esAdmin(correo, hd) {
+    const dominio = dominioAdmin();
+    return Boolean(dominio) && typeof hd === 'string' && hd.toLowerCase() === dominio && correo.endsWith('@' + dominio);
 }
 
 function instalarGoogle(app, { emitirSesion, registrarCliente, demo }) {
@@ -110,13 +132,15 @@ function instalarGoogle(app, { emitirSesion, registrarCliente, demo }) {
                     cuenta.googleId = perfil.sub;
                     await cuenta.save();
                 } else {
+                    const hd = leerIdToken(tokens.id_token, cfg.clientId, perfil.sub)?.hd;
+                    const rol = esAdmin(correo, hd) ? 'admin' : 'cliente';
                     const nombre = String(perfil.name || correo.split('@')[0]).replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .-]/g, '').trim().slice(0, 80) || 'Cliente';
-                    cuenta = await Usuario.registrar({ _id: 'C' + crypto.randomUUID(), nombre, rol: 'cliente' });
+                    cuenta = await Usuario.registrar({ _id: (rol === 'admin' ? 'A' : 'C') + crypto.randomUUID(), nombre, rol });
                     cuenta.username = correo;
                     cuenta.googleId = perfil.sub;
                     await cuenta.save();
-                    registrarCliente(await cuenta.publico());
-                    logger.info(`[Auth] Cuenta creada con Google: ${cuenta.id}`);
+                    if (rol === 'cliente') registrarCliente(await cuenta.publico());
+                    logger.info(`[Auth] Cuenta creada con Google: ${cuenta.id} (${rol})`);
                 }
             }
             if (cuenta.demo && !demo) return volverAlLogin(res, 'Esta cuenta no está disponible.');
